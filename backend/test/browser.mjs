@@ -25,7 +25,7 @@ const api='http://127.0.0.1:'+server.address().port;
 const report={checks:[],screenshots:[]};
 const check=(condition,label)=>{assert.ok(condition,label);report.checks.push(label);};
 const fixtureRoot=await mkdtemp(join(tmpdir(),'money-drops-e2e-extension-'));
-let control,page,popup,ticker,worker;
+let control,page,popup,ticker,worker,backgroundPage,idlePage;
 async function protocol(url){
   const socket=new WebSocket(url);await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});let id=0;const pending=new Map();
   socket.onmessage=({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error(JSON.stringify(m.error))):p.resolve(m.result);};
@@ -84,6 +84,27 @@ try{
   check(true,'Toolbar badge confirms active accrual while the popup is closed');
   const tooltip=await worker.send('Runtime.evaluate',{expression:'chrome.action.getTitle({})',awaitPromise:true,returnByValue:true});
   check(tooltip.result.value.includes('Тестовый баланс:'),'Toolbar tooltip includes the server balance');
+  // A paused supported tab used to overwrite the foreground session's playback proof.
+  backgroundPage=await connect();
+  backgroundPage.on('Fetch.requestPaused',async event=>{try{await backgroundPage.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}});
+  await backgroundPage.send('Fetch.enable',{patterns:[{urlPattern:'https://www.twitch.tv/*',requestStage:'Request'}]});
+  await backgroundPage.navigate('https://www.twitch.tv/paused_background');
+  await page.send('Page.bringToFront');
+  await until(async()=>(await snapshot()).running&&await badge()==='✓','foreground session restored');
+  await backgroundPage.evaluate('globalThis.noisyTab=setInterval(()=>document.dispatchEvent(new Event("pause",{bubbles:true})),100)');
+  let interrupted=false;
+  const noiseDeadline=Date.now()+2500;
+  while(Date.now()<noiseDeadline){if(!(await snapshot()).running)interrupted=true;await wait(100);}
+  await backgroundPage.evaluate('clearInterval(noisyTab)');
+  check(!interrupted,'Repeated paused-video signals from a background tab never interrupt foreground accrual');
+  idlePage=await connect();await idlePage.send('Page.bringToFront');
+  await until(async()=>!(await snapshot()).running&&await badge()==='II','pause after switching to an unsupported tab',2000);
+  const returnedAt=Date.now();await page.send('Page.bringToFront');
+  await until(async()=>(await snapshot()).running&&await badge()==='✓','quick foreground recovery',2000);
+  check(Date.now()-returnedAt<2000,'Returning to the media tab restores confirmed live status in under two seconds');
+  await idlePage.close();idlePage=null;
+  await backgroundPage.close();backgroundPage=null;
+
 
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalWindowGet=chrome.windows.get;'});
   await control.send('Extensions.triggerAction',{id:installed.id,targetId:mediaTab?.targetId??page.id});
@@ -111,6 +132,8 @@ try{
   await popup.evaluate('window.requestAnimationFrame=originalRequestAnimationFrame;delete globalThis.originalRequestAnimationFrame;');
 
   check(await popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'Native popup shows the underlying media tab as active');
+  await popup.evaluate(`globalThis.counterTrace={last:0,drops:0};globalThis.counterTraceTimer=setInterval(()=>{const value=document.querySelector('.session-number')?.dataset.value;if(!value)return;const amount=Math.round(Number(value.replace(',','.'))*1e6);if(amount<counterTrace.last)counterTrace.drops++;counterTrace.last=amount;},20)`);
+
   await page.evaluate('document.querySelector("video").pause()');
   await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".session-badge").textContent.includes("На паузе")'),'paused native popup');
   await until(async()=>await badge()==='II','paused badge');check(true,'Toolbar badge switches to pause when the video pauses');
@@ -120,6 +143,12 @@ try{
   await worker.send('Runtime.evaluate',{expression:'chrome.tabs.get=originalTabGet;delete globalThis.originalTabGet;'});
   await until(()=>popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'active condition recovers while paused');
   check(true,'Popup clears stale inactive indicators without restarting the session');
+  await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
+  await until(async()=>(await snapshot()).running&&await popup.evaluate('!!document.querySelector(".is-running")'),'native popup resumes from pause',2000);
+  await wait(500);
+  const traced=await popup.evaluate('clearInterval(counterTraceTimer);counterTrace');
+  check(traced.drops===0,'Visible counter never rolls back across pause and rapid resume while popup stays open');
+
 
   await popup.close();popup=null;
   await worker.send('Runtime.evaluate',{expression:'chrome.windows.get=originalWindowGet;delete globalThis.originalWindowGet;'});
@@ -150,6 +179,7 @@ try{
   await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
   await until(()=>popup.evaluate('!!document.querySelector(".rate-multiplier")'),'live Boost popup');
   check(await popup.evaluate('document.querySelector(".current-rate").textContent.includes("0,06")'),'Connected popup renders server-issued Boost');
+  check(await popup.evaluate('Math.round(Number(document.querySelector(".session-number").dataset.value.replace(",","."))*1e6)')>=traced.last,'Reopening the popup preserves confirmed session progress');
   await mkdir(join(root,'.qa'),{recursive:true});await popup.screenshot(join(root,'.qa',reportPrefix+'-connected-home.png'));report.screenshots.push(reportPrefix+'-connected-home.png');
   await popup.evaluate('document.querySelector("[data-screen=premium]").click()');
   await popup.evaluate('document.querySelector("[data-action=subscribe][data-plan=auto]")?.click()');
@@ -165,7 +195,7 @@ try{
   report.success=true;
 }finally{
   clearInterval(ticker);
-  if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();if(worker)worker.close();
+  if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();if(worker)worker.close();if(backgroundPage)await backgroundPage.close().catch(()=>{});if(idlePage)await idlePage.close().catch(()=>{});
   await new Promise(resolve=>server.close(resolve));await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();
   await mkdir(join(root,'.qa'),{recursive:true});await writeFile(join(root,'.qa',reportPrefix+'-report.json'),JSON.stringify(report,null,2)+'\n');
   await rm(fixtureRoot,{recursive:true,force:true});

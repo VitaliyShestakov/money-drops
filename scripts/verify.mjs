@@ -103,9 +103,10 @@ try {
   await click('[data-action=start]');
   await eventually('!!document.querySelector(".is-running")');
   check(await js('getComputedStyle(document.querySelector(".equalizer i")).animationName === "none"'), 'Reduced-motion preference disables session animation');
-  check(await js('getComputedStyle(document.querySelector(".counter-track")).transitionDuration === "0s"'), 'Reduced-motion preference disables digit rolling');
+  check(await js('[...document.querySelectorAll(".counter-track")].every(track=>track.getAnimations().length===0)'), 'Reduced-motion preference disables digit rolling');
   await browser.media('dark', 'no-preference');
-  check(await js('getComputedStyle(document.querySelector(".counter-track")).transitionDuration !== "0s"'), 'Live counter uses smooth per-digit transitions');
+  await eventually('[...document.querySelectorAll(".counter-track")].some(track=>track.getAnimations().some(animation=>animation.playState==="running"))');
+  check(true, 'Live counter uses smooth per-digit transitions');
   await eventually('Number(document.querySelector(".session-number").dataset.value.replace(",",".")) >= 0.00002');
   check(await js('/^\\d+,\\d{6}$/.test(document.querySelector(".session-number").dataset.value)'), 'Session counter exposes six decimal places and grows before the first kopeck');
   await browser.media('dark');

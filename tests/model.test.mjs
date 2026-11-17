@@ -169,3 +169,17 @@ test('confirmed interpolation keeps fractions on refresh and freezes on pause',(
   const restarted=remoteCounterState({sessionId:'two',running:true,sessionEarnedMicro:0},state,base+8000);
   assert.equal(sessionMicro(restarted,base+8000),0);
 });
+
+test('pause and resume during interpolation never roll confirmed session earnings backwards',()=>{
+  const make=(earned,running=true)=>({sessionId:'same',sessionEarnedMicro:earned,running});
+  let state=remoteCounterState(make(0),null,base);
+  state=remoteCounterState(make(100),state,base+5000);
+  assert.ok(sessionMicro(state,base+6000)<100);
+  state=remoteCounterState(make(100,false),state,base+6000);
+  const paused=sessionMicro(state,base+6000);assert.equal(paused,100);
+  state=remoteCounterState(make(100),state,base+6200);
+  for(let time=6200;time<=12000;time+=50)assert.ok(sessionMicro(state,base+time)>=paused);
+  state=remoteCounterState(make(90),state,base+7000);
+  assert.equal(state.sessionEarnedMicro,100,'late responses cannot reduce already confirmed money');
+  assert.ok(sessionMicro(state,base+7000)>=paused);
+});

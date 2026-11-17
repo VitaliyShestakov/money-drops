@@ -1,7 +1,7 @@
 (() => {
   if (globalThis.__moneyDropsTracker) return;
   globalThis.__moneyDropsTracker = true;
-  let timeout;
+  let timeout,followup;
   const sample = () => {
     const videos=[...document.querySelectorAll('video')];
     const video=videos.sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];
@@ -23,9 +23,10 @@
     };
   };
   async function send(){try{await chrome.runtime.sendMessage({type:'MD_SAMPLE',sample:sample()});}catch{/* An extension reload invalidates old content-script contexts. */}}
-  const changed=()=>{clearTimeout(timeout);timeout=setTimeout(send,120);};
+  const changed=()=>{clearTimeout(timeout);clearTimeout(followup);timeout=setTimeout(()=>{void send();if(document.visibilityState==='visible')followup=setTimeout(send,350);},50);};
   for(const type of ['play','pause','playing','waiting','ended','volumechange','seeking','seeked'])document.addEventListener(type,changed,true);
   document.addEventListener('visibilitychange',changed);
+  addEventListener('focus',changed);addEventListener('blur',changed);addEventListener('pageshow',changed);
   chrome.runtime.onMessage.addListener((message,sender,respond)=>{if(message.type==='MD_GET_SAMPLE')respond(sample());});
   setInterval(send,5000);send();
 })();

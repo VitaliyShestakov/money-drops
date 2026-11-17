@@ -2,7 +2,7 @@ import { API_URL, BUILD_ENV } from './runtime-config.js';
 import { toolbarBadge } from './toolbar.js';
 const API=API_URL;
 const AUTH=BUILD_ENV==='production'?'money-drops-production-auth':'money-drops-dev-auth',INSTALL=BUILD_ENV==='production'?'money-drops-production-installation-id':'money-drops-installation-id',CHALLENGE=BUILD_ENV==='production'?'money-drops-production-login-challenge':'money-drops-login-challenge',ENV='money-drops-environment';
-let chain=Promise.resolve();
+let chain=Promise.resolve(),playbackTimer,followupTimer,mediaRevision=0;
 const popupFocus=new Map();
 let toolbarState,toolbarOffline=false,proofAt=0,proofTabId,proofTimer;
 let toolbarRevision=0,toolbarKey='',toolbarWrites=Promise.resolve();
@@ -31,29 +31,43 @@ function toolbarProof(state,sample,accepted){
   if(proofAt)proofTimer=setTimeout(()=>void refreshToolbar(),15_050);
   void refreshToolbar();
 }
+function notifyPopup(){void chrome.runtime.sendMessage({type:'MD_STATE_CHANGED'}).catch(()=>{});}
+function queuePlayback(){
+  if(!chrome.action)return;
+  clearTimeout(playbackTimer);clearTimeout(followupTimer);
+  const sync=async()=>{
+    const sample=await activeSample();
+    await sendHeartbeat(sample||{tabId:proofTabId,platform:'Twitch',contentKey:'',position:0,playing:true,visible:false,focused:false,audible:false,seeking:false},Date.now(),!sample);
+  };
+  playbackTimer=setTimeout(()=>{
+    chain=chain.catch(()=>{}).then(sync).catch(()=>{});
+    followupTimer=setTimeout(()=>{chain=chain.catch(()=>{}).then(sync).catch(()=>{});},350);
+  },60);
+}
+function playbackContextChanged(){mediaRevision++;void refreshToolbar();queuePlayback();}
 if(chrome.action){
-  chrome.runtime.onStartup.addListener(()=>void refreshToolbar());
-  chrome.runtime.onInstalled.addListener(()=>void refreshToolbar());
-  chrome.tabs.onActivated.addListener(()=>void refreshToolbar());
-  chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===proofTabId){proofAt=0;clearTimeout(proofTimer);}void refreshToolbar();});
-  chrome.tabs.onUpdated.addListener((tabId,change)=>{if(change.status||change.mutedInfo||change.audible!==undefined)void refreshToolbar();});
-  chrome.windows.onFocusChanged.addListener(()=>void refreshToolbar());
+  chrome.runtime.onStartup.addListener(playbackContextChanged);
+  chrome.runtime.onInstalled.addListener(playbackContextChanged);
+  chrome.tabs.onActivated.addListener(playbackContextChanged);
+  chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===proofTabId){proofAt=0;clearTimeout(proofTimer);}playbackContextChanged();});
+  chrome.tabs.onUpdated.addListener((tabId,change)=>{if(change.status||change.mutedInfo)playbackContextChanged();else if(change.audible!==undefined)void refreshToolbar();});
+  chrome.windows.onFocusChanged.addListener(playbackContextChanged);
   chrome.storage.onChanged.addListener((changes,area)=>{
     if(area!=='local'||(!changes[ENV]&&!changes[AUTH]))return;
     proofAt=0;clearTimeout(proofTimer);toolbarState=undefined;toolbarOffline=false;
-    void refreshToolbar();
+    playbackContextChanged();
   });
-  void refreshToolbar();
+  playbackContextChanged();
 }
 
 chrome.runtime.onConnect.addListener(port=>{
   const sender=port.sender;
   if(port.name!=='MD_POPUP_FOCUS'||sender?.id!==chrome.runtime.id||sender.tab||sender.url?.split('?')[0]!==chrome.runtime.getURL('popup.html'))return;
   let disconnected=false,revision=0;
-  port.onDisconnect.addListener(()=>{disconnected=true;revision++;popupFocus.delete(port);void refreshToolbar();});
+  port.onDisconnect.addListener(()=>{disconnected=true;revision++;popupFocus.delete(port);playbackContextChanged();});
   port.onMessage.addListener(async message=>{
-    const current=++revision;
-    if(message?.focused!==true||!Number.isInteger(message.windowId)||message.windowId<0||typeof message.documentId!=='string'){popupFocus.delete(port);void refreshToolbar();return;}
+    const current=++revision,wasFocused=popupFocus.get(port)?.windowId;
+    if(message?.focused!==true||!Number.isInteger(message.windowId)||message.windowId<0||typeof message.documentId!=='string'){popupFocus.delete(port);if(wasFocused!==undefined)playbackContextChanged();else void refreshToolbar();return;}
     const documentId=sender.documentId||message.documentId;
     try{
       // Only Chrome's real action popup may compensate for its owner's lost focus.
@@ -63,7 +77,7 @@ chrome.runtime.onConnect.addListener(port=>{
         else popupFocus.delete(port);
       }
     }catch{if(current===revision)popupFocus.delete(port);}
-    void refreshToolbar();
+    if(popupFocus.get(port)?.windowId!==wasFocused)playbackContextChanged();else void refreshToolbar();
   });
 });
 chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).catch(()=>{});
@@ -90,14 +104,16 @@ async function enrich(sample,tab){
   const focusedPopup=[...popupFocus.values()].some(popup=>popup.windowId===current.windowId&&Date.now()-popup.at<5000);
   return {...sample,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
 }
-async function sendHeartbeat(sample, receivedAt=Date.now()){
+async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false){
   if(Date.now()-receivedAt>5000)return;
   if(BUILD_ENV!=='production'&&(await chrome.storage.local.get(ENV))[ENV]==='demo')return;
   if(!(await chrome.storage.local.get(AUTH))[AUTH])return;
+  if(!forcePause&&(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id!==sample.tabId)return;
   let state=await request('/v1/me');
   if(Date.now()-receivedAt>5000)return;
+  if(!forcePause&&(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id!==sample.tabId)return;
   if(!state.armed&&state.autoStart&&state.plan!=='free'&&sample.playing&&sample.visible&&sample.focused&&sample.audible&&!state.otherInstallation){await request('/v1/sessions/start',{});state=await request('/v1/me');}
-  if(!state.armed)return;
+  if(!state.armed){notifyPopup();return;}
   const key='md-seq-'+state.sessionId;
   const seq=Math.max((await chrome.storage.session.get(key))[key]||0,state.lastSeq||0)+1;
   await chrome.storage.session.set({[key]:seq});
@@ -105,6 +121,7 @@ async function sendHeartbeat(sample, receivedAt=Date.now()){
   const {platform,contentKey,playing,visible,focused,audible,seeking,position}=sample;
   const accepted=await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,playing,visible,focused,audible,seeking,position}});
   toolbarProof(state,sample,accepted);
+  notifyPopup();
 }
 async function command(message){
   switch(message.action){
@@ -139,8 +156,8 @@ async function command(message){
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(sender.id!==chrome.runtime.id)return false;
   if(message.type==='MD_SAMPLE'&&sender.tab&&/^https:\/\/(?:www\.)?(?:youtube\.com|twitch\.tv)\//.test(sender.url||'')){
-    const receivedAt=Date.now();
-    chain=chain.catch(()=>{}).then(async()=>{if(Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),receivedAt);}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
+    const receivedAt=Date.now(),revision=mediaRevision;
+    chain=chain.catch(()=>{}).then(async()=>{if(revision===mediaRevision&&Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),receivedAt);}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
   }
   if(message.type==='MD_COMMAND'&&sender.url?.split('?')[0]===chrome.runtime.getURL('popup.html')){
     chain=chain.catch(()=>{}).then(()=>command(message)).then(value=>respond({ok:true,value})).catch(error=>respond({ok:false,error:error.message}));return true;

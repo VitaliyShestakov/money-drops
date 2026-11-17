@@ -7,7 +7,7 @@ function tracker(url,channel=''){
   const location=new URL(url),document={title:'Current video <title>',visibilityState:'visible',addEventListener(){},querySelectorAll(){return [{clientWidth:640,clientHeight:360,paused:false,ended:false,readyState:4,muted:false,volume:1,currentTime:20,getBoundingClientRect:()=>({width:640,height:360,top:0,left:0,bottom:360,right:640})}];},querySelector(selector){return selector.includes('#channel-name')&&channel?{textContent:channel}:null;}};
   let listener;
   const chrome={runtime:{sendMessage:async()=>{},onMessage:{addListener(fn){listener=fn;}}}};
-  vm.runInNewContext(source,{location,document,chrome,URL,innerWidth:1000,innerHeight:700,setInterval(){},setTimeout(){},clearTimeout(){}});
+  vm.runInNewContext(source,{location,document,chrome,URL,innerWidth:1000,innerHeight:700,addEventListener(){},setInterval(){},setTimeout(){},clearTimeout(){}});
   return {location,document,sample(){let value;listener({type:'MD_GET_SAMPLE'},null,result=>{value=result;});return value;}};
 }
 test('Twitch viewing labels follow the current channel and page title across navigation',()=>{

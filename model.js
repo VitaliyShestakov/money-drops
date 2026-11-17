@@ -118,10 +118,13 @@ export function sessionTime(ms) {
 // Fractional display positions prevent rounding each refresh from slowing the wheel.
 export function remoteCounterState(next, previous, now = Date.now()) {
   const sameSession = previous?.remote && previous.sessionId === next.sessionId;
-  const sameAmount = sameSession && previous.sessionEarnedMicro === next.sessionEarnedMicro;
-  return { ...next, remote: true,
+  // Confirmed earnings cannot decrease within a session, even if an older response arrives late.
+  const target = sameSession ? Math.max(previous.sessionEarnedMicro, next.sessionEarnedMicro) : next.sessionEarnedMicro;
+  const uninterrupted = sameSession && previous.running === next.running;
+  const sameAmount = uninterrupted && previous.sessionEarnedMicro === target;
+  return { ...next, remote: true, sessionEarnedMicro: target,
     displayAt: sameAmount ? previous.displayAt : now,
-    displayFromMicro: sameAmount ? previous.displayFromMicro : sameSession ? sessionMicroExact(previous, now) : next.sessionEarnedMicro
+    displayFromMicro: sameAmount ? previous.displayFromMicro : sameSession ? sessionMicroExact(previous, now) : target
   };
 }
 export function sessionMicroExact(state, now = state.settledAt) {

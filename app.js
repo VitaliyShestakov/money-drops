@@ -9,7 +9,7 @@ if (!extension) document.documentElement.dataset.preview = 'true';
 const KEY = 'money-drops-demo-v1';
 const productionBuild = BUILD_ENV === 'production';
 const backendMode = await environment() !== 'demo';
-let serverConfig = {}, refreshing = false;
+let serverConfig = {}, refreshing = false, refreshPending = false;
 let state, screen = 'home', writeQueue = Promise.resolve(), notificationTimer;
 let counterTimer;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -162,7 +162,6 @@ function paintSessionCounter(animate = true) {
   if (!node) return;
   const value = sessionAmount(sessionMicro(state, Date.now()));
   if (node.dataset.value === value) return;
-  node.style.setProperty('--counter-duration', `${Math.min(90, Math.max(25, 2_700_000 / Math.max(1, rateMicro(state))))}ms`);
   if (node.children.length !== value.length) {
     node.replaceChildren(...Array.from(value, (char, index) => {
       const column = document.createElement('span');
@@ -170,37 +169,47 @@ function paintSessionCounter(animate = true) {
       column.className = 'counter-digit' + (index > value.indexOf(',') + 2 ? ' counter-subkopeck' : '');
       const track = document.createElement('span');
       track.className = 'counter-track';
-      for (let digit = 0; digit < 20; digit++) {
-        const cell = document.createElement('span'); cell.textContent = String(digit % 10); track.append(cell);
-      }
-      track.addEventListener('transitionend', event => {
-        const position = Number(track.style.getPropertyValue('--digit'));
-        if (event.propertyName !== 'transform' || position < 10) return;
-        track.style.transition = 'none'; track.style.setProperty('--digit', String(position % 10));
-        track.getBoundingClientRect(); track.style.transition = '';
-      });
+      for (let cell = 0; cell < 2; cell++) track.append(document.createElement('span'));
       column.append(track); return column;
     }));
     animate = false;
   }
+  // Finish the previous number as one group before animating its successor.
+  // A carried prefix must not remain at the old digit while the suffix advances.
+  finishCounterAnimations();
   Array.from(value).forEach((digit, index) => {
     if (digit === ',') return;
     const column = node.children[index];
     if (column.dataset.digit === digit) return;
     const track = column.firstElementChild;
-    // Normalize a completed rollover before the next digit, even if transitionend was delayed.
-    if (Number(track.style.getPropertyValue('--digit')) >= 10) {
-      track.style.transition = 'none'; track.style.setProperty('--digit', String(Number(track.style.getPropertyValue('--digit')) % 10));
-      track.getBoundingClientRect(); track.style.transition = '';
-    }
-    const wrap = animate && !reducedMotion.matches && Number(digit) < Number(column.dataset.digit);
-    if (!animate || reducedMotion.matches) track.style.transition = 'none';
-    track.style.setProperty('--digit', wrap ? String(10 + Number(digit)) : digit);
+    column.counterAnimation?.cancel();
+    column.counterAnimation = null;
+    track.children[0].textContent = column.dataset.digit ?? digit;
+    track.children[1].textContent = digit;
+    if (animate && !reducedMotion.matches && column.dataset.digit !== undefined) {
+      const duration = Math.min(90, Math.max(25, 2_700_000 / Math.max(1, rateMicro(state))));
+      const animation = track.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-1.2em)' }], { duration, easing: 'linear', fill: 'forwards' });
+      column.counterAnimation = animation;
+      animation.onfinish = () => {
+        if (column.counterAnimation !== animation) return;
+        track.children[0].textContent = digit;
+        track.children[1].textContent = '';
+        column.counterAnimation = null;
+        animation.cancel();
+      };
+    } else track.children[0].textContent = digit;
     column.dataset.digit = digit;
-    if (!animate || reducedMotion.matches) { track.getBoundingClientRect(); track.style.transition = ''; }
   });
   node.dataset.value = value;
   document.querySelector('.session-value-a11y').textContent = value;
+}
+function finishCounterAnimations() {
+  for (const column of document.querySelectorAll('.counter-digit')) {
+    if (!column.counterAnimation) continue;
+    const animation = column.counterAnimation; column.counterAnimation = null;
+    column.firstElementChild.children[0].textContent = column.dataset.digit;
+    animation.cancel();
+  }
 }
 function scheduleCounterTick() {
   clearTimeout(counterTimer);
@@ -212,6 +221,7 @@ function scheduleCounterTick() {
 }
 function resetCounterTicker() {
   clearTimeout(counterTimer);
+  finishCounterAnimations();
   paintSessionCounter(false);
   scheduleCounterTick();
 }
@@ -288,7 +298,7 @@ function applyRemote(next) {
   state = remoteCounterState(next, state);
 }
 async function refreshRemote() {
-  if (refreshing) return;
+  if (refreshing) { refreshPending = true; return; }
   refreshing = true;
   try {
     if (state.auth !== 'ready') {
@@ -305,8 +315,11 @@ async function refreshRemote() {
     else if (!state.running) paintSessionCounter(false);
   } catch (error) {
     if (state.auth === 'ready') { state.running = false; state.serverError = error.message; render(); }
-  } finally { refreshing = false; }
+  } finally { refreshing = false; if (refreshPending) { refreshPending = false; void refreshRemote(); } }
 }
+if (extension) chrome.runtime.onMessage.addListener((message, sender) => {
+  if (backendMode && sender.id === chrome.runtime.id && message?.type === 'MD_STATE_CHANGED') void refreshRemote();
+});
 state = backendMode ? guestRemote() : settle(await read());
 if (backendMode) {
   try { serverConfig = await remote('config'); } catch (error) { state.serverError = error.message; }

@@ -48,7 +48,6 @@ test('Chrome popup ports without sender.documentId use their verified active pop
 test('accounting identifies the channel from Chrome tab URL rather than page-provided labels',async()=>{
   const f=fixture();assert.equal((await f.enrich()).contentKey,'/test_channel');
   f.tab.url='https://www.twitch.tv/Another_Channel';assert.equal((await f.enrich()).contentKey,'/Another_Channel');
-  f.tab.url='https://www.youtube.com/watch?v=video-id';const sample=await f.enrich();assert.equal(sample.platform,'YouTube');assert.equal(sample.contentKey,'video-id');
 });
 
 test('a tab navigating away from a supported site cannot keep its old playback proof eligible',async()=>{

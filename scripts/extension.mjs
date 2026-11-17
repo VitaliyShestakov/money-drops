@@ -15,7 +15,7 @@ export async function buildExtension(environment, apiUrl, output = join(root, 'r
     const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
     manifest.name = production ? 'Money Drops' : 'Money Drops · Dev';
     manifest.action.default_title = manifest.name;
-    manifest.description = production ? 'Money Drops · Twitch и YouTube. Тестовые монеты за подтверждённый просмотр.' : 'Money Drops · локальный dev-стенд с монетами просмотра';
+    manifest.description = production ? 'Money Drops · Twitch. Тестовые монеты за подтверждённый просмотр.' : 'Money Drops · локальный dev-стенд с монетами просмотра';
     manifest.host_permissions = manifest.host_permissions.filter(origin => !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(origin));
     manifest.host_permissions.push(new URL(api).origin + '/*');
     await writeFile(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');

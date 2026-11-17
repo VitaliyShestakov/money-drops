@@ -30,7 +30,7 @@ test('playback requires visible, focused, audible and progressing-capable video'
   for(const key of ['playing','visible','focused','audible'])assert.equal(eligibleSample({...sample,[key]:false}),false);
   assert.equal(eligibleSample({...sample,seeking:true}),false);
   assert.equal(eligibleSample({...sample,position:NaN}),false);
-  assert.equal(eligibleSample({...sample,platform:'other'}),false);
+  for(const platform of ['other','twitch','',null,123])assert.equal(eligibleSample({...sample,platform}),false);
 });
 test('empty admin credentials never authorize a request',()=>{
   assert.equal(sameSecret('',''),false);assert.equal(sameSecret('a','b'),false);assert.equal(sameSecret('abc','abc'),true);

@@ -27,6 +27,7 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
    await service.saveChannel({channel:'stariy_bog',multiplier:1.5,enabled:true});await service.grantPlan(viewer.ext.user_id,'boost');await beat();now+=5000;position+=5;await beat();state=await service.snapshot(viewer.ext);assert.equal(state.serverRateMicro,300*COIN);assert.equal(state.balanceMicro,555555);
    const duplicate=await service.heartbeat(viewer.ext,{id:session,seq,sample:{}});assert.equal(duplicate.duplicate,true);assert.equal((await service.snapshot(viewer.ext)).balanceMicro,state.balanceMicro);
    await beat({audible:false});now+=5000;position+=5;await beat({audible:false});assert.equal((await service.snapshot(viewer.ext)).balanceMicro,state.balanceMicro);
+   await beat({platform:'Other',contentKey:'/foreign',audible:true});now+=5000;position+=5;await beat({platform:'Other',contentKey:'/foreign',audible:true});assert.equal((await service.snapshot(viewer.ext)).balanceMicro,state.balanceMicro,'unsupported platforms never earn coins');assert.equal((await service.snapshot(viewer.ext)).running,false);
    const secondLogin=await service.devLogin(randomUUID(),'100001');await assert.rejects(service.start(await service.auth(secondLogin.token)),/другом устройстве/);
    assert.equal(Number((await db.query('SELECT balance_micro FROM users WHERE id=$1',[viewer.ext.user_id])).rows[0].balance_micro),12480000);await service.stop(viewer.ext);
   });

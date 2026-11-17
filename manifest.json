@@ -3,7 +3,7 @@
   "minimum_chrome_version": "116",
   "name": "Money Drops · Dev",
   "version": "0.3.0",
-  "description": "Money Drops · тестовые монеты за просмотр Twitch и YouTube",
+  "description": "Money Drops · тестовые монеты за просмотр Twitch",
   "permissions": [
     "storage"
   ],
@@ -28,7 +28,6 @@
     "type": "module"
   },
   "host_permissions": [
-    "https://www.youtube.com/*",
     "https://www.twitch.tv/*",
     "https://twitch.tv/*",
     "http://127.0.0.1/*",
@@ -37,7 +36,6 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.youtube.com/*",
         "https://www.twitch.tv/*",
         "https://twitch.tv/*"
       ],

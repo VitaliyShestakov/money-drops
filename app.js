@@ -34,7 +34,6 @@ const paths = {
   video: '<rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/>',
   telegram: '<path d="m22 3-5 18-6-6-4 3 1-7z"/><path d="m8 11 9-5-6 9"/>',
   twitch: '<path d="M5 2H2v16h5v4l4-4h6l5-5V2H5Z"/><path d="M9 6v6M16 6v6"/>',
-  youtube: '<rect x="2" y="5" width="20" height="14" rx="5"/><path d="m10 9 5 3-5 3z"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   refresh: '<path d="M20 7a9 9 0 1 0 1 9M20 2v6h-6"/>'
@@ -45,6 +44,7 @@ const logo = '<img class="brand-icon" src="assets/icon.svg" width="34" height="3
 async function read() {
   try {
     const stored = extension ? (await chrome.storage.local.get(KEY))[KEY] : JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (stored?.version === 2 && !SCENARIOS[stored.scenario]) stored.scenario = 'twitch';
     return stored?.version === 2 && SCENARIOS[stored.scenario] && Array.isArray(stored.history) ? stored : initialState();
   } catch { return initialState(); }
 }
@@ -101,7 +101,7 @@ function home() {
   const scenario = SCENARIOS[state.scenario];
   const active = state.running;
   const viewing = backendMode ? state.media : null;
-  const currentPlatform = viewing?.platform || scenario.platform;
+  const currentPlatform = 'Twitch';
   const creator = viewing?.creator;
   const currentTitle = viewing?.title;
 
@@ -114,7 +114,7 @@ function home() {
   if (state.serverError) status = paused('Нет связи с сервером');
   else if (state.otherInstallation) status = paused('Сессия на другом устройстве');
   else if (sessionStarted || !backendMode) {
-    if (backendMode && !viewing) status = paused('Откройте Twitch или YouTube');
+    if (backendMode && !viewing) status = paused('Откройте Twitch');
     else if (!backendMode && state.scenario === 'offline') status = paused('Нет соединения');
     else if (!playing) status = paused('Видео на паузе');
     else if (!visible) status = paused('Вкладка неактивна');
@@ -128,7 +128,7 @@ function home() {
 
   return `<section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true"><div class="status-summary"><span class="status-symbol">${icon(status.icon)}</span><strong class="status-title">${status.title}</strong><p class="session-caption status-reason">${status.reason}</p></div>${conditions}</section><section class="balance-card"><div class="balance-top"><span>Монеты просмотра</span><span class="small-badge">Тестовые</span></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> монет <span>сегодня</span></span><span class="wallet-caption">Копите на кейсы</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
   <div class="section-heading"><h2>Ваша сессия</h2></div>
-  <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon ${currentPlatform === 'YouTube' ? 'is-youtube' : ''}">${icon(currentPlatform === 'YouTube' ? 'youtube' : 'twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
+  <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon">${icon('twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
   <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ <span class="current-rate-value">${rateMoney(rateMicro(state))}</span> <small>монет/час</small>${combinedMultiplier() > 1 ? `<span class="rate-multiplier" title="Подписка ×${factor(planInfo(state).multiplier)} · канал ×${factor(state.channelMultiplier ?? 1)}">×${factor(combinedMultiplier())}</span>` : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>◈</small></strong></div></div>
   <button class="primary-button session-button ${active ? 'running-button' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${blocked ? 'disabled' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionStarted ? 'Остановить' : 'Начать заработок'}${active ? '<span class="equalizer"><i></i><i></i><i></i></span>' : ''}</button>
   </section>
@@ -136,7 +136,7 @@ function home() {
 }
 function welcome() {
   if (state.auth === 'channel') return `<header class="welcome-header"><div class="brand">${logo}<span>money<span class="brand-light">drops</span></span></div>${environmentBadge()}</header><main class="onboarding"><div class="step-label">ПОЧТИ ГОТОВО · ШАГ 2 ИЗ 2</div><div class="telegram-art">${icon('telegram')}</div><h1>Будем на связи</h1><p>Подпишитесь на канал Money Drops.<br>Там — обновления и всё о бонусах.</p><div class="channel-card">${logo}<div><strong>Money Drops</strong><span>Официальный канал проекта</span></div><span class="verified-badge">${icon('check')}</span></div><button class="${state.channelSubscribed ? 'secondary-button' : 'primary-button'}" data-action="join">${icon(state.channelSubscribed ? 'check' : 'telegram')}${state.channelSubscribed ? 'Вы подписаны' : 'Подписаться на канал'}</button><button class="${state.channelSubscribed ? 'primary-button' : 'secondary-button'}" data-action="verify">${icon('check')}Проверить подписку</button><p class="demo-footnote">${backendMode ? 'Подтвердите вход в боте и вернитесь в расширение.' : 'В демо подписка имитируется.<br>Telegram не открывается.'}</p></main><footer class="welcome-footer"><button class="text-link" data-action="reset-login">Вернуться назад</button></footer>`;
-  return `<header class="welcome-header"><div class="brand">${logo}<span>money<span class="brand-light">drops</span></span></div>${environmentBadge()}</header><main class="welcome"><div class="hero-orbit" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><span class="floating-platform float-twitch">${icon('twitch')}</span><span class="floating-platform float-youtube">${icon('youtube')}</span><span class="orbit-star star-one">✦</span><span class="orbit-star star-two">✦</span><img src="assets/icon.svg" class="hero-drop" alt="" width="108" height="108"><span class="hero-pill">${icon('bolt')}Ваше время — с бонусом</span></div><div class="eyebrow">СМОТРИТЕ ПРИВЫЧНОЕ</div><h1>Любимый контент.<br><span>Монеты за просмотр.</span></h1><p>Смотрите Twitch и YouTube —<br>копите монеты на тестовые кейсы.</p><button class="primary-button telegram-button" data-action="login">${icon('telegram')}Войти через Telegram${icon('arrow')}</button><span class="no-password">Без паролей. Всего пара нажатий.</span></main><footer class="welcome-footer"><span>${icon('lock')}${backendMode ? (state.serverError || (productionBuild ? 'Тестовые монеты · реальные предметы не выдаются' : 'Dev-стенд · тестовые монеты')) : 'Демо: просмотр и монеты имитируются'}</span></footer>`;
+  return `<header class="welcome-header"><div class="brand">${logo}<span>money<span class="brand-light">drops</span></span></div>${environmentBadge()}</header><main class="welcome"><div class="hero-orbit" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><span class="floating-platform float-twitch">${icon('twitch')}</span><span class="orbit-star star-one">✦</span><span class="orbit-star star-two">✦</span><img src="assets/icon.svg" class="hero-drop" alt="" width="108" height="108"><span class="hero-pill">${icon('bolt')}Ваше время — с бонусом</span></div><div class="eyebrow">СМОТРИТЕ ПРИВЫЧНОЕ</div><h1>Любимый контент.<br><span>Монеты за просмотр.</span></h1><p>Смотрите Twitch —<br>копите монеты на тестовые кейсы.</p><button class="primary-button telegram-button" data-action="login">${icon('telegram')}Войти через Telegram${icon('arrow')}</button><span class="no-password">Без паролей. Всего пара нажатий.</span></main><footer class="welcome-footer"><span>${icon('lock')}${backendMode ? (state.serverError || (productionBuild ? 'Тестовые монеты · реальные предметы не выдаются' : 'Dev-стенд · тестовые монеты')) : 'Демо: просмотр и монеты имитируются'}</span></footer>`;
 }
 function channels() {
   const rows = channelData?.channels || [];

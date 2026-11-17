@@ -10,6 +10,6 @@ export function toolbarBadge({state,media,authenticated=false,demo=false,offline
   const fresh=proofAt>0&&now-proofAt<15_000&&now>=proofAt&&media?.tabId===proofTabId;
   const eligible=media?.playing&&media.visible&&media.focused&&media.audible&&!media.seeking;
   if(state.running&&fresh&&eligible)return view('✓','#15803d','Начисления идут');
-  const reason=!media?'Откройте Twitch или YouTube':!media.playing?'Видео на паузе':!media.visible||!media.focused?'Вкладка неактивна':!media.audible?'Звук выключен':media.seeking?'Перемотка':'Ожидаем подтверждение просмотра';
+  const reason=!media?'Откройте Twitch':!media.playing?'Видео на паузе':!media.visible||!media.focused?'Вкладка неактивна':!media.audible?'Звук выключен':media.seeking?'Перемотка':'Ожидаем подтверждение просмотра';
   return view('II','#b45309',reason);
 }

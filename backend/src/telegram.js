@@ -16,7 +16,7 @@ export class Telegram {
     const message=update.message;
     if (message?.chat?.type==='private' && message.from && !message.from.is_bot) {
       const code=/^\/start(?:@\w+)?\s+([A-Za-z0-9_-]{24})$/.exec(message.text||'')?.[1];
-      if (!code) return this.call('sendMessage',{chat_id:message.chat.id,text:'Money Drops: смотрите Twitch и YouTube, копите монеты и открывайте тестовые кейсы. Реальных предметов, платежей и денежных выплат нет. Для первого входа привяжите расширение через Telegram.',...(this.config.miniappUrl?{reply_markup:{inline_keyboard:[[{text:'Открыть Money Drops',web_app:{url:this.config.miniappUrl}}]]}}:{})});
+      if (!code) return this.call('sendMessage',{chat_id:message.chat.id,text:'Money Drops: смотрите Twitch, копите монеты и открывайте тестовые кейсы. Реальных предметов, платежей и денежных выплат нет. Для первого входа привяжите расширение через Telegram.',...(this.config.miniappUrl?{reply_markup:{inline_keyboard:[[{text:'Открыть Money Drops',web_app:{url:this.config.miniappUrl}}]]}}:{})});
       const claimed=await this.service.claim(code,message.from.id,message.from.first_name||'Участник');
       if (!claimed) return this.call('sendMessage',{chat_id:message.chat.id,text:'Ссылка истекла или уже используется. Начните вход заново в расширении.'});
       return this.call('sendMessage',{chat_id:message.chat.id,text:`Подтвердите вход в Money Drops${this.config.environment==='production'?'':' Dev'}. Подпишитесь на канал и нажмите «Проверить подписку и войти». Если вы не запускали вход в расширении, не подтверждайте его.`,reply_markup:{inline_keyboard:[[{text:'Открыть канал',url:this.config.channelUrl}],[{text:'Проверить подписку и войти',callback_data:`verify:${code}`}]]}});

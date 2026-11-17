@@ -95,7 +95,7 @@ async function request(path,body,method){
 }
 async function activeSample(){
   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
-  if(!tab?.id||!/^https:\/\/(?:www\.)?(?:youtube\.com|twitch\.tv)\//.test(tab.url||''))return null;
+  if(!tab?.id||!/^https:\/\/(?:www\.)?twitch\.tv\//.test(tab.url||''))return null;
   try{const sample=await chrome.tabs.sendMessage(tab.id,{type:'MD_GET_SAMPLE'});return await enrich(sample,tab);}catch{return null;}
 }
 async function enrich(sample,tab){
@@ -103,8 +103,8 @@ async function enrich(sample,tab){
   const current=await chrome.tabs.get(tab.id),window=await chrome.windows.get(current.windowId);
   const focusedPopup=[...popupFocus.values()].some(popup=>popup.windowId===current.windowId&&Date.now()-popup.at<5000);
   const url=new URL(current.url||sample.pageUrl);
-  const supported=url.protocol==='https:'&&['youtube.com','www.youtube.com','twitch.tv','www.twitch.tv'].includes(url.hostname);
-  const platform=['youtube.com','www.youtube.com'].includes(url.hostname)?'YouTube':'Twitch',contentKey=platform==='YouTube'?url.searchParams.get('v')||url.pathname:url.pathname;
+  const supported=url.protocol==='https:'&&['twitch.tv','www.twitch.tv'].includes(url.hostname);
+  const platform='Twitch',contentKey=url.pathname;
   return {...sample,playing:sample.playing&&supported,platform,contentKey,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
 }
 async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false){
@@ -159,7 +159,7 @@ async function command(message){
 }
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(sender.id!==chrome.runtime.id)return false;
-  if(message.type==='MD_SAMPLE'&&sender.tab&&/^https:\/\/(?:www\.)?(?:youtube\.com|twitch\.tv)\//.test(sender.url||'')){
+  if(message.type==='MD_SAMPLE'&&sender.tab&&/^https:\/\/(?:www\.)?twitch\.tv\//.test(sender.url||'')){
     const receivedAt=Date.now(),revision=mediaRevision;
     chain=chain.catch(()=>{}).then(async()=>{if(revision===mediaRevision&&Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),receivedAt);}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
   }

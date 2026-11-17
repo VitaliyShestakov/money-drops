@@ -15,7 +15,7 @@ export function sameSecret(a, b) {
 const planFor = (user, now) => Number(user.plan_until) > now ? PLANS[user.plan] : PLANS.free;
 const numeric = value => Number(value || 0);
 export function eligibleSample(sample) {
-  if (!sample || !['Twitch','YouTube'].includes(sample.platform) || typeof sample.contentKey !== 'string' || sample.contentKey.length > 200) return false;
+  if (!sample || sample.platform!=='Twitch' || typeof sample.contentKey !== 'string' || sample.contentKey.length > 200) return false;
   return sample.playing === true && sample.visible === true && sample.focused === true && sample.audible === true && sample.seeking === false && Number.isFinite(sample.position) && sample.position >= 0;
 }
 const reservedChannels=new Set(['directory','videos','settings','downloads','subscriptions','inventory','search','wallet']);
@@ -177,7 +177,7 @@ export class Service {
         elapsedMs:numeric(session?.elapsed_ms),sessionEarnedMicro:numeric(session?.earned_micro),carry:0,
         serverBaseRateMicro:rate,planMultiplier:plan.multiplier,channelMultiplier,rewardMultiplier:plan.multiplier*channelMultiplier,bonusChannel:bonusView(bonus),
         serverRateMicro:Math.floor(rate*plan.multiplier*(bonus?Number(bonus.multiplier_milli):1000)/1000),settledAt:now,projectionUntil:now,
-        scenario:session?.platform==='YouTube'?'youtube':'twitch',
+        scenario:'twitch',
         history:history.map(r=>({id:r.id,type:r.type,platform:r.platform,amountMicro:numeric(r.amount_micro),at:numeric(r.created_at),status:withdrawals.find(w=>w.id===r.id)?.status})),
         withdrawals:withdrawals.map(w=>({id:w.id,amountMicro:numeric(w.amount_micro),wallet:'•••• '+w.wallet.slice(-4),at:numeric(w.created_at),status:w.status}))
       };
@@ -211,7 +211,7 @@ export class Service {
       if (input.seq<=row.last_seq) return { duplicate:true };
       const sample=input.sample, elapsed=now-numeric(row.last_heartbeat);
       const valid=eligibleSample(sample);
-      const progress=valid && row.last_position!==null && sample.contentKey===row.content_key && sample.position>row.last_position && sample.position-row.last_position<=elapsed/1000*3+2;
+      const progress=valid && row.platform==='Twitch' && row.last_position!==null && sample.contentKey===row.content_key && sample.position>row.last_position && sample.position-row.last_position<=elapsed/1000*3+2;
       const continuous=valid && row.eligible && elapsed>0 && elapsed<=this.config.sessionTtlMs && progress;
       const user=(await c.query('SELECT plan,plan_until FROM users WHERE id=$1',[auth.user_id])).rows[0];
       const channel=sample?.platform==='Twitch'?twitchChannel(sample.contentKey):'';

@@ -2,7 +2,6 @@ export const MICRO=1_000_000, RATE_MICRO=100*MICRO;
 export const PLANS={free:{name:'Free',price:0,multiplier:1,automatic:false},auto:{name:'Авто',price:99,multiplier:1,automatic:true},boost:{name:'Буст',price:299,multiplier:2,automatic:true}};
 export const SCENARIOS={
  twitch:{platform:'Twitch',title:'Трансляция идёт',reason:'Все условия выполнены',eligible:true},
- youtube:{platform:'YouTube',title:'Видео воспроизводится',reason:'Все условия выполнены',eligible:true},
  paused:{platform:'Twitch',title:'Видео на паузе',reason:'Продолжите просмотр',eligible:false},
  muted:{platform:'Twitch',title:'Звук выключен',reason:'Включите звук',eligible:false},
  hidden:{platform:'Twitch',title:'Вкладка неактивна',reason:'Вернитесь к видео',eligible:false},

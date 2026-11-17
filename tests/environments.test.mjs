@@ -28,6 +28,8 @@ test('dev and prod extension artifacts have isolated identity, API permissions a
       const build=await buildExtension(env,api,dir),manifest=JSON.parse(await readFile(join(build.directory,'manifest.json'),'utf8'));
       assert.equal(manifest.name,env==='production'?'Money Drops':'Money Drops · Dev');
       assert.ok(manifest.host_permissions.includes(api+'/*'));
+      assert.ok(manifest.content_scripts.every(script=>script.matches.every(match=>/^https:\/\/(?:www\.)?twitch\.tv\/\*$/.test(match))));
+      assert.ok(manifest.host_permissions.every(origin=>origin===api+'/*'||/^https:\/\/(?:www\.)?twitch\.tv\/\*$/.test(origin)));
       if(env==='production')assert.ok(manifest.host_permissions.every(origin=>!origin.includes('localhost')&&!origin.includes('127.0.0.1')));
       const runtime=await readFile(join(build.directory,'runtime-config.js'),'utf8');assert.ok(runtime.includes(JSON.stringify(env)));assert.ok(runtime.includes(api));
       const files=execFileSync('/usr/bin/unzip',['-Z1',build.archive],{encoding:'utf8'}).trim().split('\n');

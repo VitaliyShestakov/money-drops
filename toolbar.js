@@ -9,7 +9,16 @@ export function toolbarBadge({state,media,authenticated=false,demo=false,offline
   if(!state?.armed)return view('','#64748b','Сессия не запущена');
   const fresh=proofAt>0&&now-proofAt<15_000&&now>=proofAt&&media?.tabId===proofTabId;
   const eligible=media?.playing&&media.visible&&media.focused&&media.audible&&!media.seeking;
-  if(state.running&&fresh&&eligible)return view('✓','#15803d','Начисления идут');
+  if(state.running&&fresh&&eligible){
+    const channel=String(media.contentKey||'').replace(/^\/|\/$/g,'').toLowerCase();
+    const multiplier=state.channelMultiplier;
+    if(Number.isFinite(multiplier)&&multiplier>1&&channel&&channel===state.channelKey){
+      const factor=multiplier.toLocaleString('ru-RU',{maximumFractionDigits:2});
+      const rate=Number.isSafeInteger(state.serverRateMicro)?' · '+(state.serverRateMicro/1e6).toLocaleString('ru-RU',{maximumFractionDigits:2})+' монет/час':'';
+      return {...view('✓+','#6d28d9','Бонусный канал ×'+factor+rate),textColor:'#ffe29a'};
+    }
+    return view('✓','#15803d','Начисления идут');
+  }
   const reason=!media?'Откройте Twitch':!media.playing?'Видео на паузе':!media.visible||!media.focused?'Вкладка неактивна':!media.audible?'Звук выключен':media.seeking?'Перемотка':'Ожидаем подтверждение просмотра';
   return view('II','#b45309',reason);
 }

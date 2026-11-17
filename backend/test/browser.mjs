@@ -158,17 +158,20 @@ try{
   const workerTarget=workerTargets.find(t=>t.type==='service_worker'&&t.url===`chrome-extension://${installed.id}/background.js`);
   worker=await protocol(workerTarget.webSocketDebuggerUrl);
   const badge=async()=>{const result=await worker.send('Runtime.evaluate',{expression:'chrome.action.getBadgeText({})',awaitPromise:true,returnByValue:true});return result.result.value;};
-  await until(async()=>await badge()==='✓','green badge with popup closed');
+  await until(async()=>await badge()==='✓+','enhanced bonus badge with popup closed');
   check(true,'Toolbar badge confirms active accrual while the popup is closed');
+  const bonusColors=await worker.send('Runtime.evaluate',{expression:'Promise.all([chrome.action.getBadgeBackgroundColor({}),chrome.action.getBadgeTextColor({})])',awaitPromise:true,returnByValue:true});
+  check(JSON.stringify(bonusColors.result.value)===JSON.stringify([[109,40,217,255],[255,226,154,255]]),'Chrome renders the enhanced check with violet background and gold text');
   const tooltip=await worker.send('Runtime.evaluate',{expression:'chrome.action.getTitle({})',awaitPromise:true,returnByValue:true});
   check(tooltip.result.value.includes('Монеты просмотра:'),'Toolbar tooltip includes the server balance');
+  check(tooltip.result.value.includes('Бонусный канал ×1,5')&&tooltip.result.value.includes('150 монет/час'),'Bonus badge tooltip explains the streamer factor and effective rate');
   // A paused supported tab used to overwrite the foreground session's playback proof.
   backgroundPage=await connect();
   backgroundPage.on('Fetch.requestPaused',async event=>{try{await backgroundPage.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}});
   await backgroundPage.send('Fetch.enable',{patterns:[{urlPattern:'https://www.twitch.tv/*',requestStage:'Request'}]});
   await backgroundPage.navigate('https://www.twitch.tv/paused_background');
   await page.send('Page.bringToFront');
-  await until(async()=>(await snapshot()).running&&await badge()==='✓','foreground session restored');
+  await until(async()=>(await snapshot()).running&&await badge()==='✓+','foreground session restored');
   await backgroundPage.evaluate('globalThis.noisyTab=setInterval(()=>document.dispatchEvent(new Event("pause",{bubbles:true})),100)');
   let interrupted=false;
   const noiseDeadline=Date.now()+2500;
@@ -178,7 +181,7 @@ try{
   idlePage=await connect();await idlePage.send('Page.bringToFront');
   await until(async()=>!(await snapshot()).running&&await badge()==='II','pause after switching to an unsupported tab',2000);
   const returnedAt=Date.now();await page.send('Page.bringToFront');
-  await until(async()=>(await snapshot()).running&&await badge()==='✓','quick foreground recovery',2000);
+  await until(async()=>(await snapshot()).running&&await badge()==='✓+','quick foreground recovery',2000);
   check(Date.now()-returnedAt<2000,'Returning to the media tab restores confirmed live status in under two seconds');
   await idlePage.close();idlePage=null;
   await backgroundPage.close();backgroundPage=null;

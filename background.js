@@ -17,7 +17,7 @@ async function refreshToolbar(){
     const key=JSON.stringify(view);
     toolbarWrites=toolbarWrites.catch(()=>{}).then(async()=>{
       if(revision!==toolbarRevision||key===toolbarKey)return;
-      await Promise.all([chrome.action.setBadgeText({text:view.text}),chrome.action.setBadgeBackgroundColor({color:view.color}),chrome.action.setBadgeTextColor({color:'#ffffff'}),chrome.action.setTitle({title:view.title})]);
+      await Promise.all([chrome.action.setBadgeText({text:view.text}),chrome.action.setBadgeBackgroundColor({color:view.color}),chrome.action.setBadgeTextColor({color:view.textColor||'#ffffff'}),chrome.action.setTitle({title:view.title})]);
       toolbarKey=key;
     });
     await toolbarWrites;

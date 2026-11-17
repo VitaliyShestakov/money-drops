@@ -179,7 +179,7 @@ function paintSessionCounter(animate = true) {
     node.replaceChildren(...Array.from(value, (char, index) => {
       const column = document.createElement('span');
       if (char === ',') { column.className = 'counter-separator'; column.textContent = ','; return column; }
-      column.className = 'counter-digit' + (index > value.indexOf(',') + 2 ? ' counter-subkopeck' : '');
+      column.className = 'counter-digit';
       const track = document.createElement('span');
       track.className = 'counter-track';
       for (let cell = 0; cell < 2; cell++) track.append(document.createElement('span'));
@@ -199,10 +199,10 @@ function paintSessionCounter(animate = true) {
     column.counterAnimation = null;
     track.children[0].textContent = column.dataset.digit ?? digit;
     track.children[1].textContent = digit;
-    // Fast microcoin digits stay on one baseline; only slower leading digits roll.
-    if (animate && !reducedMotion.matches && column.dataset.digit !== undefined && index <= value.indexOf(',') + 2) {
-      const duration = Math.min(90, Math.max(25, 2_700_000 / Math.max(1, rateMicro(state))));
-      const animation = track.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-1.2em)' }], { duration, easing: 'linear', fill: 'forwards' });
+    if (animate && !reducedMotion.matches && column.dataset.digit !== undefined) {
+      const stepMs = (MICRO / 100) * 3_600_000 / Math.max(1, rateMicro(state));
+      const duration = Math.min(180, Math.max(40, stepMs * .75));
+      const animation = track.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-1.2em)' }], { duration, easing: 'cubic-bezier(.25,.1,.25,1)', fill: 'forwards' });
       column.counterAnimation = animation;
       animation.onfinish = () => {
         if (column.counterAnimation !== animation) return;

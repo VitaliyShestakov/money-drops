@@ -70,5 +70,7 @@ export function sessionMicro(state, now = state.settledAt) {
 }
 
 export function sessionAmount(micro) {
-  return `${Math.floor(micro / MICRO)},${String(micro % MICRO).padStart(6, '0')}`;
+  // Truncate the presentation, never round above server-confirmed coins.
+  const hundredths = Math.floor(micro / (MICRO / 100));
+  return `${Math.floor(hundredths / 100)},${String(hundredths % 100).padStart(2, '0')}`;
 }

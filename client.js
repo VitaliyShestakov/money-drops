@@ -59,7 +59,7 @@ export async function remote(action,extra={}){
     case 'start':await request('/v1/sessions/start',{});return request('/v1/me');
     case 'stop':await request('/v1/sessions/stop',{});return request('/v1/me');
     case 'autostart':await request('/v1/settings',{autoStart:extra.value},'PATCH');return request('/v1/me');
-    case 'withdraw':await request('/v1/withdrawals',{wallet:extra.wallet,requestKey:extra.requestKey});return request('/v1/me');
+    case 'telegram':{const config=await request('/v1/config');if(!/^[A-Za-z0-9_]+$/.test(config.botUsername||''))throw new Error('Бот ещё не настроен.');window.open('https://t.me/'+config.botUsername,'_blank','noopener');return {};}
     case 'admin':if(BUILD_ENV==='production')throw new Error('Команда недоступна.');window.open(API+'/admin','_blank','noopener');return {};
     case 'logout':try{await request('/v1/logout',{});}finally{localStorage.removeItem(AUTH);sessionStorage.removeItem(CHALLENGE);}return {};
     default:throw new Error('Неизвестная команда.');

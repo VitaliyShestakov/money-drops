@@ -151,7 +151,7 @@ async function command(message){
     case 'start':await request('/v1/sessions/start',{});{const sample=await activeSample();if(sample)await sendHeartbeat(sample);}return command({action:'state'});
     case 'stop':await request('/v1/sessions/stop',{});return command({action:'state'});
     case 'autostart':await request('/v1/settings',{autoStart:!!message.value},'PATCH');return command({action:'state'});
-    case 'withdraw':await request('/v1/withdrawals',{wallet:message.wallet,requestKey:message.requestKey});return command({action:'state'});
+    case 'telegram':{const config=await request('/v1/config');if(!/^[A-Za-z0-9_]+$/.test(config.botUsername||''))throw new Error('Бот ещё не настроен.');await chrome.tabs.create({url:'https://t.me/'+config.botUsername});return {};}
     case 'logout':try{await request('/v1/logout',{});}finally{await chrome.storage.local.remove(AUTH);await chrome.storage.session.remove(CHALLENGE);}return {};
     case 'admin':if(BUILD_ENV==='production')throw new Error('Команда недоступна.');await chrome.tabs.create({url:API+'/admin'});return {};
     default:throw new Error('Неизвестная команда.');

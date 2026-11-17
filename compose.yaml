@@ -21,6 +21,7 @@ services:
     environment:
       APP_ENV: development
       API_PUBLIC_URL: ${API_PUBLIC_URL:-http://127.0.0.1:3000}
+      MINIAPP_PUBLIC_URL: ${MINIAPP_PUBLIC_URL:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       API_HOST: 0.0.0.0
       API_PORT: 3000

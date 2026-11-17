@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { database } from '../src/db.js';
-import { Service } from '../src/service.js';
+import { CoinsService } from '../src/coins.js';
 import { createApi } from '../src/http.js';
 import { configFromEnv } from '../src/config.js';
 import { connect } from '../../scripts/cdp.mjs';
@@ -19,13 +19,13 @@ await owner.query(`CREATE SCHEMA ${schema}`);
 const dbUrl=new URL(process.env.DATABASE_URL);dbUrl.searchParams.set('options','-c search_path='+schema);
 const db=database(dbUrl.toString());await db.init(fixtureEnvironment);
 const config=production ? configFromEnv({APP_ENV:'production',API_PUBLIC_URL:'https://api.money-drops.example',DATABASE_URL:dbUrl.toString(),ADMIN_TOKEN:'production-browser-fixture-only-admin-key',TELEGRAM_BOT_USERNAME:'money_drops_bot',TELEGRAM_BOT_TOKEN:'fixture-only-never-used',TELEGRAM_CHANNEL_ID:'@money_drops_app',TELEGRAM_CHANNEL_URL:'https://t.me/money_drops_app',ALLOWED_ORIGINS:'chrome-extension://'+'a'.repeat(32)}) : {...configFromEnv({}),adminToken:'browser-fixture-only-admin-key-32-characters',devAuth:true};
-const service=new Service(db,config),server=createApi(service,{status:'ready'});
+const service=new CoinsService(db,config),server=createApi(service,{status:'ready'});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const api='http://127.0.0.1:'+server.address().port;
 const report={checks:[],screenshots:[]};
 const check=(condition,label)=>{assert.ok(condition,label);report.checks.push(label);};
 const fixtureRoot=await mkdtemp(join(tmpdir(),'money-drops-e2e-extension-'));
-let control,page,popup,ticker,worker,backgroundPage,idlePage,admin;
+let control,page,popup,ticker,worker,backgroundPage,idlePage,admin,miniPage;
 async function protocol(url){
   const socket=new WebSocket(url);await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});let id=0;const pending=new Map();
   socket.onmessage=({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error(JSON.stringify(m.error))):p.resolve(m.result);};
@@ -80,10 +80,60 @@ try{
     check(await admin.evaluate('document.querySelector("#channel-name").value === "money_drops_test" && document.querySelector("#channel-multiplier").value === "1.5"'),'Admin can disable, re-enable and select a saved channel for editing');
     await admin.close();admin=null;
   }
+  if(production){
+    await service.configureFund({published:true});
+    // Private database fixture only: the production grant API stays disabled.
+    await db.query('INSERT INTO coin_accounts(user_id,balance_micro) VALUES($1,1000000000)',[auth.userId]);
+  }else{
+    admin=await connect();await admin.viewport(1000,850);await admin.navigate(api+'/admin');
+    await admin.evaluate(`document.querySelector('#key').value=${JSON.stringify(config.adminToken)};document.querySelector('#login button').click()`);
+    await until(()=>admin.evaluate('!document.querySelector("#dashboard").hidden'),'coin admin ready');
+    await admin.evaluate('document.querySelector("#fund-form button").click()');
+    await until(async()=>(await db.query('SELECT id FROM case_slots')).rowCount===50,'fund created via admin form');
+    await until(()=>admin.evaluate('[...document.querySelectorAll("#users button")].some(b=>b.textContent.includes("1000"))'),'coin grant control');
+    await admin.evaluate('[...document.querySelectorAll("#users button")].find(b=>b.textContent.includes("1000")).click()');
+    await until(async()=>(await snapshot()).balanceMicro===1000000000,'coins granted via admin form');
+    check(await admin.evaluate('[...document.querySelectorAll("#users button")].some(b=>b.textContent === "Открыть Mini App")'),'Admin UI creates the fund, grants test coins and offers a local Mini App preview');
+    await admin.close();admin=null;
+  }
+  if(production)config.allowedOrigins.push(api);
+  miniPage=await connect();await miniPage.viewport(390,844);await miniPage.media('dark');
+  miniPage.on('Fetch.requestPaused',async event=>{try{await miniPage.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/javascript'}],body:Buffer.from('window.Telegram={WebApp:{initData:"",ready(){},expand(){}}}').toString('base64')});}catch{}});
+  await miniPage.send('Fetch.enable',{patterns:[{urlPattern:'https://telegram.org/*',requestStage:'Request'}]});
+  if(production){
+    const miniLogin=await db.transaction(c=>service.issueMini(c,auth.userId));
+    await miniPage.navigate(api+'/miniapp/');await miniPage.evaluate(`sessionStorage.setItem('money-drops-miniapp-production',${JSON.stringify(miniLogin.token)})`);await miniPage.navigate(api+'/miniapp/');
+  }else{
+    const preview=await service.createPreview(auth.userId);await miniPage.navigate(api+'/miniapp/#preview='+preview.code);
+  }
+  await until(()=>miniPage.evaluate('!!document.querySelector(".case-card")'),'Mini App authenticated');
+  check(await miniPage.evaluate('!location.hash && document.querySelectorAll(".drop-card").length===3'),'Mini App consumes preview URLs and displays the remaining case groups');
+  await mkdir(join(root,'.qa'),{recursive:true});await miniPage.screenshot(join(root,'.qa',reportPrefix+'-miniapp-case.png'));report.screenshots.push(reportPrefix+'-miniapp-case.png');
+  for(const width of [320,390]){await miniPage.viewport(width,844);check(await miniPage.evaluate('document.documentElement.scrollWidth<=innerWidth'),'Mini App case fits width '+width);}
+  await miniPage.evaluate('globalThis.fixtureFetch=fetch;globalThis.fixtureLost=false;globalThis.fetch=async(...args)=>{const response=await fixtureFetch(...args);if(String(args[0]).endsWith("/v1/miniapp/open")&&!fixtureLost){fixtureLost=true;await response.clone().json();throw new TypeError("Isolated lost opening response");}return response;};');
+  await miniPage.evaluate('document.querySelector("[data-action=open]").click()');
+  await until(()=>miniPage.evaluate('!!document.querySelector("[data-action=retry]")'),'lost opening response offers retry');
+  check((await db.query('SELECT id FROM case_openings WHERE user_id=$1',[auth.userId])).rowCount===1,'A lost network response keeps the first server outcome without a second charge');
+  await miniPage.evaluate('document.querySelector("[data-action=retry]").click()');
+  await until(()=>miniPage.evaluate('!!document.querySelector(".result")'),'server-decided case result');
+  check((await db.query('SELECT id FROM case_openings WHERE user_id=$1',[auth.userId])).rowCount===1,'Mini App case animation reveals exactly one server-persisted item');
+  await miniPage.evaluate('globalThis.fetch=fixtureFetch;');
+  await miniPage.screenshot(join(root,'.qa',reportPrefix+'-miniapp-result.png'));report.screenshots.push(reportPrefix+'-miniapp-result.png');
+  await miniPage.evaluate('document.querySelector("[data-modal=inventory]").click()');
+  await until(()=>miniPage.evaluate('!!document.querySelector(".inventory-card")'),'won item in inventory');
+  await miniPage.screenshot(join(root,'.qa',reportPrefix+'-miniapp-inventory.png'));report.screenshots.push(reportPrefix+'-miniapp-inventory.png');
+  await miniPage.evaluate('document.querySelector("[data-action=exchange-confirm]").click();document.querySelector("[data-modal=exchange]").click()');
+  await until(()=>miniPage.evaluate('!!document.querySelector(".screen-inventory .empty")'),'exchange removes owned item');
+  await miniPage.evaluate('document.querySelector("[data-screen=case]").click()');
+  check(await miniPage.evaluate('document.querySelector(".open-case").disabled && document.querySelector(".case-reason").textContent.includes("уже открыт")'),'Exchanging a skin cannot bypass the weekly opening limit');
+  await miniPage.evaluate('document.querySelector("[data-screen=profile]").click();document.querySelector("[data-action=plan]").click()');
+  check(await miniPage.evaluate('document.querySelector("#modal").textContent.includes("Оплата ещё не подключена")'),'Mini App subscription controls cannot grant paid plans or charge money');
+  check(miniPage.errors.length===0,'Mini App has no JavaScript exceptions during its case and inventory flow');
+  await miniPage.close();miniPage=null;
   await popup.evaluate('document.querySelector("[data-action=reload-channels]").click()');
   await until(()=>popup.evaluate('!!document.querySelector(".bonus-channel-card")'),'server bonus channel list');
   check(await popup.evaluate('document.querySelector(".bonus-channel-details strong").textContent === "Bonus <test>" && !document.querySelector(".bonus-channel-details test")'),'Bonus channel names render as text');
-  check(await popup.evaluate('document.querySelector(".bonus-channel-card").href === "https://www.twitch.tv/money_drops_test" && document.querySelector(".bonus-channel-factor").textContent === "×1,5" && document.querySelector(".bonus-channel-rate").textContent.includes("0,045")'),'Channel list shows canonical link, multiplier and current Free rate');
+  check(await popup.evaluate('document.querySelector(".bonus-channel-card").href === "https://www.twitch.tv/money_drops_test" && document.querySelector(".bonus-channel-factor").textContent === "×1,5" && document.querySelector(".bonus-channel-rate").textContent.includes("150,00")'),'Channel list shows canonical link, multiplier and current Free rate');
   await popup.evaluate('document.querySelector("[data-screen=home]").click()');
   await popup.evaluate('document.querySelector("[data-action=start]").click()');
   await until(async()=> (await snapshot()).armed,'manual session arm');
@@ -98,9 +148,9 @@ try{
   await page.send('Fetch.enable',{patterns:[{urlPattern:'https://www.twitch.tv/*',requestStage:'Request'}]});
   await page.navigate(url);await page.send('Page.bringToFront');
   await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
-  await until(async()=> (await snapshot()).balanceMicro>0,'real content-script playback heartbeats earn server money');
+  await until(async()=> (await snapshot()).sessionEarnedMicro>0 && (await snapshot()).running,'real content-script playback heartbeats earn server coins');
   check(true,'Content script → service worker → API → PostgreSQL accrual works with the popup closed');
-  check((await snapshot()).serverRateMicro===45000,'Free playback applies the server-owned channel multiplier');
+  check((await snapshot()).serverRateMicro===150000000,'Free playback applies the server-owned channel multiplier');
   // Exercise the toolbar popup while the underlying media tab keeps playing.
   const targets=await control.send('Target.getTargets',{filter:[{}]});
   const mediaTab=targets.targetInfos.find(t=>t.type==='tab'&&t.url===url);
@@ -111,7 +161,7 @@ try{
   await until(async()=>await badge()==='✓','green badge with popup closed');
   check(true,'Toolbar badge confirms active accrual while the popup is closed');
   const tooltip=await worker.send('Runtime.evaluate',{expression:'chrome.action.getTitle({})',awaitPromise:true,returnByValue:true});
-  check(tooltip.result.value.includes('Тестовый баланс:'),'Toolbar tooltip includes the server balance');
+  check(tooltip.result.value.includes('Монеты просмотра:'),'Toolbar tooltip includes the server balance');
   // A paused supported tab used to overwrite the foreground session's playback proof.
   backgroundPage=await connect();
   backgroundPage.on('Fetch.requestPaused',async event=>{try{await backgroundPage.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}});
@@ -145,7 +195,7 @@ try{
   check(await popup.evaluate('document.querySelector(".app-content").firstElementChild.matches(".viewing-status")'),'Viewing status is the first block above the balance');
   await until(()=>popup.evaluate('document.querySelector(".status-title").textContent === "Всё ок"'),'clear healthy status');
   check(true,'Confirmed active playback explicitly says everything is OK');
-  check(await popup.evaluate('document.querySelector(".rate-multiplier").textContent === "×1,5" && document.querySelector(".current-rate-value").textContent === "0,045"'),'Native popup shows the active channel bonus next to its rate');
+  check(await popup.evaluate('document.querySelector(".rate-multiplier").textContent === "×1,5" && document.querySelector(".current-rate-value").textContent === "150,00"'),'Native popup shows the active channel bonus next to its rate');
   check(await popup.evaluate('document.querySelector(".viewing-tab").textContent === "Money Drops playback <test> - Twitch" && !document.querySelector(".viewing-tab test")'),'Current tab title renders as text without interpreting page markup');
   await popup.evaluate('globalThis.originalRequestAnimationFrame=requestAnimationFrame;window.requestAnimationFrame=()=>0;');
 
@@ -158,7 +208,7 @@ try{
   await until(async()=>await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')>nativeEarnedBefore/1e6,'counter advances without animation frames');
   check(true,'Confirmed earnings counter advances even when Chrome suspends popup animation frames');
   const cadence=await popup.evaluate(`new Promise(resolve=>{let previous=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6),changes=0,maxStep=0;const timer=setInterval(()=>{const value=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6);if(value!==previous){changes++;maxStep=Math.max(maxStep,value-previous);previous=value;}},25);setTimeout(()=>{clearInterval(timer);resolve({changes,maxStep});},3200);})`);
-  check(cadence.changes>=10&&cadence.maxStep<=3,'Native popup counter advances in small frequent steps with animation frames suspended');
+  check(cadence.changes>=10&&cadence.maxStep<=10000,'Native popup counter advances in small frequent steps with animation frames suspended');
 
   check(await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')<=(await snapshot()).sessionEarnedMicro/1e6,'Displayed counter never exceeds server-confirmed earnings');
   await popup.evaluate('window.requestAnimationFrame=originalRequestAnimationFrame;delete globalThis.originalRequestAnimationFrame;');
@@ -196,7 +246,7 @@ try{
   const plan=await fetch(api+'/v1/admin/plan',{method:'POST',headers:{Authorization:'Bearer '+config.adminToken,'Content-Type':'application/json'},body:JSON.stringify({userId:auth.userId,plan:'boost'})});assert.ok(plan.ok);
   await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
   await until(async()=> (await snapshot()).balanceMicro>paused,'resumed Boost playback');
-  check((await snapshot()).serverRateMicro===90000,'Server multiplies the channel bonus and Boost rate while keeping the existing balance');
+  check((await snapshot()).serverRateMicro===300000000,'Server multiplies the channel bonus and Boost rate while keeping the existing balance');
   await page.evaluate('document.querySelector("video").muted=true');
   await until(async()=> !(await snapshot()).running,'muted playback stopped');await wait(1500);
   const muted=(await snapshot()).balanceMicro;await wait(5500);
@@ -217,14 +267,11 @@ try{
   check(await popup.evaluate(`document.querySelector('.current-rate-value').textContent === ${JSON.stringify(connectedRate.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:6}))}`),'Connected popup renders the server-issued rate for its current viewing context');
   check(await popup.evaluate('Math.round(Number(document.querySelector(".session-number").dataset.value.replace(",","."))*1e6)')>=traced.last,'Reopening the popup preserves confirmed session progress');
   await mkdir(join(root,'.qa'),{recursive:true});await popup.screenshot(join(root,'.qa',reportPrefix+'-connected-home.png'));report.screenshots.push(reportPrefix+'-connected-home.png');
-  await popup.evaluate('document.querySelector("[data-screen=premium]").click()');
-  await popup.evaluate('document.querySelector("[data-action=subscribe][data-plan=auto]")?.click()');
-  check(await popup.evaluate('document.querySelector(".plan-benefits").textContent.includes("0,03")'),'Subscription cards keep the global base separate from channel bonuses');
+  check(await popup.evaluate('!document.querySelector("[data-screen=wallet], [data-screen=premium], [data-action=withdraw]")'),'Extension contains viewing tools without cash, inventory or subscription checkout');
   await popup.evaluate('document.querySelector("[data-screen=channels]").click()');
-  await until(()=>popup.evaluate('document.querySelector(".bonus-channel-rate")?.textContent.includes("0,09")'),'Boost channel list rate');
+  await until(()=>popup.evaluate('document.querySelector(".bonus-channel-rate")?.textContent.includes("300,00")'),'Boost channel list rate');
   check(true,'Channel list rates include the current paid plan');
   await popup.screenshot(join(root,'.qa',reportPrefix+'-bonus-channels.png'));report.screenshots.push(reportPrefix+'-bonus-channels.png');
-  check((await snapshot()).plan==='boost','Client controls cannot self-assign or downgrade server-issued plans');
   await popup.evaluate('chrome.runtime.sendMessage({type:"MD_COMMAND",action:"logout"})');
   await until(async()=>await badge()==='','cleared badge on logout');
   check(true,'Logout clears the toolbar badge');
@@ -236,7 +283,7 @@ try{
   report.success=true;
 }finally{
   clearInterval(ticker);
-  if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();if(worker)worker.close();if(backgroundPage)await backgroundPage.close().catch(()=>{});if(idlePage)await idlePage.close().catch(()=>{});if(admin)await admin.close().catch(()=>{});
+  if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();if(worker)worker.close();if(backgroundPage)await backgroundPage.close().catch(()=>{});if(idlePage)await idlePage.close().catch(()=>{});if(admin)await admin.close().catch(()=>{});if(miniPage)await miniPage.close().catch(()=>{});
   await new Promise(resolve=>server.close(resolve));await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();
   await mkdir(join(root,'.qa'),{recursive:true});await writeFile(join(root,'.qa',reportPrefix+'-report.json'),JSON.stringify(report,null,2)+'\n');
   await rm(fixtureRoot,{recursive:true,force:true});

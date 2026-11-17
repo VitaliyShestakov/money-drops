@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "minimum_chrome_version": "116",
   "name": "Money Drops · Dev",
-  "version": "0.2.0",
-  "description": "Money Drops · локальный dev-стенд с тестовыми начислениями",
+  "version": "0.3.0",
+  "description": "Money Drops · тестовые монеты за просмотр Twitch и YouTube",
   "permissions": [
     "storage"
   ],

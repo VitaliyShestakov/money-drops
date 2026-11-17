@@ -63,3 +63,46 @@ ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS channel_key text NOT NULL DE
 ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS weight_remainder integer NOT NULL DEFAULT 0 CHECK (weight_remainder BETWEEN 0 AND 999);
 UPDATE watch_sessions SET channel_key=lower(trim(both '/' from content_key))
   WHERE channel_key='' AND platform='Twitch' AND content_key ~* '^/[a-z0-9_]{3,25}/?$';
+
+-- Coins are a separate economy. Legacy ruble balances and ledger stay archived.
+ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT 'extension' CHECK (scope IN ('extension','miniapp'));
+ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS economy_version integer NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS coin_accounts (
+  user_id uuid PRIMARY KEY REFERENCES users(id),
+  balance_micro bigint NOT NULL DEFAULT 0 CHECK (balance_micro >= 0)
+);
+CREATE TABLE IF NOT EXISTS coin_ledger (
+  id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id),
+  type text NOT NULL CHECK (type IN ('earning','case_open','skin_exchange','test_grant')),
+  amount_micro bigint NOT NULL CHECK (amount_micro <> 0),
+  reference_id uuid, created_at bigint NOT NULL
+);
+CREATE INDEX IF NOT EXISTS coin_ledger_user_date ON coin_ledger(user_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS case_periods (
+  id text PRIMARY KEY, starts_at bigint NOT NULL, ends_at bigint NOT NULL,
+  budget_cents integer NOT NULL CHECK (budget_cents BETWEEN 1 AND 5000),
+  price_micro bigint NOT NULL CHECK (price_micro > 0),
+  version integer NOT NULL DEFAULT 1, published boolean NOT NULL DEFAULT false,
+  allocated_cents integer NOT NULL DEFAULT 0 CHECK (allocated_cents >= 0 AND allocated_cents <= budget_cents)
+);
+CREATE TABLE IF NOT EXISTS case_slots (
+  id uuid PRIMARY KEY, period_id text NOT NULL REFERENCES case_periods(id),
+  name text NOT NULL, rarity text NOT NULL CHECK (rarity IN ('common','uncommon','rare')),
+  cost_cents integer NOT NULL CHECK (cost_cents > 0),
+  exchange_micro bigint NOT NULL CHECK (exchange_micro >= 0),
+  UNIQUE(id,period_id)
+);
+CREATE TABLE IF NOT EXISTS case_openings (
+  id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id), period_id text NOT NULL REFERENCES case_periods(id),
+  slot_id uuid NOT NULL UNIQUE, request_key uuid NOT NULL,
+  state text NOT NULL DEFAULT 'owned' CHECK (state IN ('owned','exchanged')),
+  price_micro bigint NOT NULL, exchange_micro bigint NOT NULL,
+  created_at bigint NOT NULL, exchanged_at bigint,
+  FOREIGN KEY(slot_id,period_id) REFERENCES case_slots(id,period_id),
+  UNIQUE(user_id,period_id), UNIQUE(user_id,request_key)
+);
+CREATE TABLE IF NOT EXISTS miniapp_previews (
+  code_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id), expires_at bigint NOT NULL
+);
+
+ALTER TABLE case_slots ADD COLUMN IF NOT EXISTS origin_slot_id uuid UNIQUE REFERENCES case_slots(id);

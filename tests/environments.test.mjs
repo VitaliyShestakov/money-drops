@@ -31,7 +31,7 @@ test('dev and prod extension artifacts have isolated identity, API permissions a
       if(env==='production')assert.ok(manifest.host_permissions.every(origin=>!origin.includes('localhost')&&!origin.includes('127.0.0.1')));
       const runtime=await readFile(join(build.directory,'runtime-config.js'),'utf8');assert.ok(runtime.includes(JSON.stringify(env)));assert.ok(runtime.includes(api));
       const files=execFileSync('/usr/bin/unzip',['-Z1',build.archive],{encoding:'utf8'}).trim().split('\n');
-      assert.ok(!files.some(file=>file.startsWith('.env')||file.startsWith('env/')||file.startsWith('backend/')||file.includes('node_modules')));
+      assert.ok(!files.some(file=>file.startsWith('.env')||file.startsWith('env/')||file.startsWith('backend/')||file.includes('node_modules')||file.includes('miniapp')));
     }
     await assert.rejects(buildExtension('production','http://127.0.0.1:3000',dir));
   }finally{await rm(dir,{recursive:true,force:true});}

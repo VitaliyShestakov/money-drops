@@ -1,0 +1,7 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { weekAt,telegramIdentity } from '../src/coins.js';
+function signed(now,token='fixture-only',user={id:12345}){const params=new URLSearchParams({auth_date:String(Math.floor(now/1000)),user:JSON.stringify(user),query_id:'fixture'});const text=[...params].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>k+'='+v).join('\n');params.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(token).digest()).update(text).digest('hex'));return params.toString();}
+test('coin weeks start Monday 00:00 Moscow, not the server timezone or UTC midnight',()=>{const before=weekAt(Date.parse('2026-11-22T20:59:59Z')),after=weekAt(Date.parse('2026-11-22T21:00:00Z'));assert.equal(before.id,'2026-11-16');assert.equal(after.id,'2026-11-23');assert.equal(before.end,after.start);assert.equal(after.end-after.start,7*86400000);});
+test('Mini App login requires intact signed Telegram data with a recent timestamp and valid user',()=>{const now=Date.parse('2026-11-17T10:00:00Z'),data=signed(now);assert.equal(telegramIdentity(data,'fixture-only',now),'12345');for(const raw of [data.replace('12345','99999'),signed(now-301000),signed(now+31000),signed(now,'wrong'),signed(now,'fixture-only',{id:-1}),data+'&user=other'])assert.throws(()=>telegramIdentity(raw,'fixture-only',now));assert.throws(()=>telegramIdentity(data,'',now));});

@@ -22,6 +22,7 @@ services:
       API_PORT: 3000
       API_PUBLIC_URL: ${API_PUBLIC_URL:?Set production HTTPS origin}
       TRUST_PROXY: ${TRUST_PROXY:-true}
+      MINIAPP_PUBLIC_URL: ${MINIAPP_PUBLIC_URL:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Set production extension origin}
       DATABASE_URL: postgresql://money_drops:${POSTGRES_PASSWORD}@postgres:5432/money_drops
       ADMIN_TOKEN: ${ADMIN_TOKEN:?Run npm run prod:setup first}

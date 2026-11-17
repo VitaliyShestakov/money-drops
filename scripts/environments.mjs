@@ -32,7 +32,7 @@ export async function setupEnvironment(name, directory = root) {
   const env = await readEnvironment(name, directory);
   const defaults = {
     APP_ENV: name, API_PUBLIC_URL: production ? '' : 'http://127.0.0.1:3000', API_PORT: production ? '3001' : '3000',
-    TELEGRAM_BOT_USERNAME: production ? '' : 'money_drops_dev_bot', TELEGRAM_BOT_TOKEN: '',
+    TELEGRAM_BOT_USERNAME: production ? '' : 'money_drops_dev_bot', TELEGRAM_BOT_TOKEN: '', MINIAPP_PUBLIC_URL: '',
     TELEGRAM_CHANNEL_ID: production ? '' : '@money_drops_app', TELEGRAM_CHANNEL_URL: production ? '' : 'https://t.me/money_drops_app',
     POSTGRES_PORT: '5434', POSTGRES_PASSWORD: randomBytes(24).toString('hex'),
     ADMIN_TOKEN: (!production && env.DEV_ADMIN_TOKEN) || randomBytes(32).toString('base64url'),

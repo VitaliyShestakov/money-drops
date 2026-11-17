@@ -30,8 +30,10 @@ export function configFromEnv(env = process.env) {
     if (!env.TELEGRAM_CHANNEL_ID || !env.TELEGRAM_CHANNEL_URL) throw new Error('Production Telegram channel settings are required.');
     if (!allowedOrigins.some(origin => /^chrome-extension:\/\/[a-p]{32}$/.test(origin))) throw new Error('Production ALLOWED_ORIGINS must include the production extension origin.');
   }
+  let miniappUrl=env.MINIAPP_PUBLIC_URL||'';
+  if(miniappUrl){const parsed=new URL(miniappUrl);if(parsed.protocol!=='https:'||parsed.username||parsed.password||parsed.search||parsed.hash)throw new Error('MINIAPP_PUBLIC_URL requires an HTTPS URL without credentials, query or fragment.');publicApiUrl(parsed.origin,production);miniappUrl=parsed.href;}
   return {
-    environment, apiPublicUrl, allowedOrigins, trustProxy: env.TRUST_PROXY==='true', money: 'test_only',
+    miniappUrl,environment, apiPublicUrl, allowedOrigins, trustProxy: env.TRUST_PROXY==='true', money: 'test_only',
     host: env.API_HOST || '127.0.0.1', port: positive('API_PORT', 3000),
     databaseUrl: env.DATABASE_URL, adminToken,
     devAuth: !production && env.DEV_AUTH_ENABLED === 'true', monthlyMicro: positive('REWARD_MONTHLY_MICRO', 1_000_000_000),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { toolbarBadge } from '../toolbar.js';
 const active={authenticated:true,state:{armed:true,running:true,balanceMicro:12_480_000},media:{tabId:7,playing:true,visible:true,focused:true,audible:true,seeking:false},proofTabId:7,proofAt:100000,now:105000};
 test('toolbar confirms active playback and includes the actual balance in its tooltip',()=>{
-  const view=toolbarBadge(active);assert.equal(view.text,'✓');assert.equal(view.color,'#15803d');assert.match(view.title,/Начисления идут/);assert.match(view.title,/12,48 ₽/);
+  const view=toolbarBadge(active);assert.equal(view.text,'✓');assert.equal(view.color,'#15803d');assert.match(view.title,/Начисления идут/);assert.match(view.title,/12,48 монет/);
 });
 test('toolbar cannot show green for stale proof, a different tab or ineligible playback',()=>{
   assert.equal(toolbarBadge({...active,now:115000}).text,'II');assert.equal(toolbarBadge({...active,proofAt:0}).text,'II');

@@ -35,3 +35,5 @@ test('playback requires visible, focused, audible and progressing-capable video'
 test('empty admin credentials never authorize a request',()=>{
   assert.equal(sameSecret('',''),false);assert.equal(sameSecret('a','b'),false);assert.equal(sameSecret('abc','abc'),true);
 });
+
+test('Mini App launch addresses require clean HTTPS URLs',()=>{assert.equal(configFromEnv({MINIAPP_PUBLIC_URL:'https://mini.example/miniapp/'}).miniappUrl,'https://mini.example/miniapp/');for(const MINIAPP_PUBLIC_URL of ['http://mini.example/miniapp/','https://user:pass@mini.example/','https://mini.example/?token=secret','https://mini.example/#secret'])assert.throws(()=>configFromEnv({MINIAPP_PUBLIC_URL}));});

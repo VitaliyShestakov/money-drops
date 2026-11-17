@@ -1,6 +1,6 @@
 export function toolbarBadge({state,media,authenticated=false,demo=false,offline=false,proofAt=0,proofTabId,now=Date.now(),production=false}) {
   const name=production?'Money Drops':'Money Drops · Dev';
-  const balance=Number.isSafeInteger(state?.balanceMicro)?'\nТестовый баланс: '+(state.balanceMicro/1e6).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽':'';
+  const balance=Number.isSafeInteger(state?.balanceMicro)?'\nМонеты просмотра: '+(state.balanceMicro/1e6).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' монет':'';
   const view=(text,color,status,showBalance=true)=>({text,color,title:name+' · '+status+(showBalance?balance:'')});
   if(demo)return view('D','#7c3aed','Демо: начисления имитируются',false);
   if(!authenticated)return view('','#64748b','Войдите через Telegram',false);

@@ -1,0 +1,15 @@
+import { configFromEnv } from './config.js';
+import { database } from './db.js';
+import { Service } from './service.js';
+import { Telegram } from './telegram.js';
+import { createApi } from './http.js';
+const config=configFromEnv();
+if(!config.databaseUrl)throw new Error('DATABASE_URL is missing. Run the environment setup command and start PostgreSQL.');
+if(config.adminToken.length<32)throw new Error('ADMIN_TOKEN must be generated with the environment setup command.');
+const db=database(config.databaseUrl);
+await db.init(config.environment);
+const service=new Service(db,config),telegram=new Telegram(config,service),server=createApi(service,telegram);
+server.listen(config.port,config.host,()=>console.log(`Money Drops API [${config.environment}] listening on port ${config.port}; test balances only.`));
+telegram.start();
+const timer=setInterval(()=>db.transaction(c=>service.settle(c)).catch(error=>console.error('Settlement failed:',error.code||error.name)),5000);
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{clearInterval(timer);telegram.stop();server.close(async()=>{await db.close();process.exit(0);});setTimeout(()=>process.exit(0),5000).unref();});

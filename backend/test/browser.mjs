@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { readFile,writeFile,mkdir,mkdtemp,cp,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { database } from '../src/db.js';
+import { Service } from '../src/service.js';
+import { createApi } from '../src/http.js';
+import { configFromEnv } from '../src/config.js';
+import { connect } from '../../scripts/cdp.mjs';
+const root=fileURLToPath(new URL('../../',import.meta.url));
+const production=process.argv.includes('--production'), fixtureEnvironment=production?'production':'development', label=production?'Prod':'Dev', reportPrefix=production?'prod':'dev';
+const popupMode=production?'demo':'dev';
+const owner=new pg.Pool({connectionString:process.env.DATABASE_URL});
+const schema='md_browser_'+randomUUID().replaceAll('-','');
+await owner.query(`CREATE SCHEMA ${schema}`);
+const dbUrl=new URL(process.env.DATABASE_URL);dbUrl.searchParams.set('options','-c search_path='+schema);
+const db=database(dbUrl.toString());await db.init(fixtureEnvironment);
+const config=production ? configFromEnv({APP_ENV:'production',API_PUBLIC_URL:'https://api.money-drops.example',DATABASE_URL:dbUrl.toString(),ADMIN_TOKEN:'production-browser-fixture-only-admin-key',TELEGRAM_BOT_USERNAME:'money_drops_bot',TELEGRAM_BOT_TOKEN:'fixture-only-never-used',TELEGRAM_CHANNEL_ID:'@money_drops_app',TELEGRAM_CHANNEL_URL:'https://t.me/money_drops_app',ALLOWED_ORIGINS:'chrome-extension://'+'a'.repeat(32)}) : {...configFromEnv({}),adminToken:'browser-fixture-only-admin-key-32-characters',devAuth:true};
+const service=new Service(db,config),server=createApi(service,{status:'ready'});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const api='http://127.0.0.1:'+server.address().port;
+const report={checks:[],screenshots:[]};
+const check=(condition,label)=>{assert.ok(condition,label);report.checks.push(label);};
+const fixtureRoot=await mkdtemp(join(tmpdir(),'money-drops-e2e-extension-'));
+let control,page,popup,ticker;
+async function protocol(url){
+  const socket=new WebSocket(url);await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});let id=0;const pending=new Map();
+  socket.onmessage=({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error(JSON.stringify(m.error))):p.resolve(m.result);};
+  return {send(method,params={}){return new Promise((resolve,reject)=>{const n=++id,timer=setTimeout(()=>{pending.delete(n);reject(new Error('CDP timeout: '+method));},10000);pending.set(n,{resolve,reject,timer});socket.send(JSON.stringify({id:n,method,params}));});},close(){socket.close();}};
+}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn,label,timeout=20000){const end=Date.now()+timeout;do{if(await fn())return;await wait(250);}while(Date.now()<end);throw new Error('Timed out: '+label);}
+try{
+  for(const name of ['manifest.json','popup.html','styles.css','app.js','model.js','background.js','content.js','client.js','assets'])await cp(join(root,name),join(fixtureRoot,name),{recursive:true});
+  await writeFile(join(fixtureRoot,'runtime-config.js'),`export const API_URL = ${JSON.stringify(api)};\nexport const BUILD_ENV = ${JSON.stringify(fixtureEnvironment)};\n`);
+  const version=await(await fetch((process.env.MONEY_DROPS_DEBUG_URL||'http://127.0.0.1:9237')+'/json/version')).json();control=await protocol(version.webSocketDebuggerUrl);
+  const installed=await control.send('Extensions.loadUnpacked',{path:fixtureRoot});
+  if(production)config.allowedOrigins.push('chrome-extension://'+installed.id);
+  // Private fixture data: this never enables the dev-login HTTP route in production.
+  const auth=await service.devLogin(randomUUID(),'900001234');
+  const headers={Authorization:'Bearer '+auth.token,'Content-Type':'application/json'};
+  const snapshot=async()=>{const r=await fetch(api+'/v1/me',{headers});assert.ok(r.ok);return r.json();};
+  ticker=setInterval(()=>db.transaction(c=>service.settle(c)).catch(()=>{}),1000);
+  popup=await connect();await popup.viewport(380,580);await popup.media('dark');
+  await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
+  const authKey=production?'money-drops-production-auth':'money-drops-dev-auth';
+  await popup.evaluate(`chrome.storage.local.set({'money-drops-environment':${JSON.stringify(production?'demo':'development')},${JSON.stringify(authKey)}:${JSON.stringify(auth.token)}})`);
+  await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
+  await until(()=>popup.evaluate('!!document.querySelector(".balance-card")'),'authenticated dev popup');
+  check(await popup.evaluate('document.querySelector(".balance-value").textContent === "0,00"'),label+' popup starts with server balance, never the local demo gift');
+  check(await popup.evaluate('document.querySelector(".demo-label").textContent')===label,label+' environment is visibly labelled');
+  if(production){
+    check(await popup.evaluate('!document.querySelector("[data-action=environment]")'),'Prod ignores demo URL/storage and has no environment switch');
+    await popup.evaluate('document.querySelector("[data-screen=settings]").click()');
+    check(await popup.evaluate('!document.querySelector("#environment, #scenario, [data-action=dev-admin]")'),'Prod settings contain no dev tools or demo scenarios');
+    await popup.evaluate('document.querySelector("[data-screen=home]").click()');
+  }
+  await popup.evaluate('document.querySelector("[data-action=start]").click()');
+  await until(async()=> (await snapshot()).armed,'manual session arm');
+  check(true,'Popup start command reaches authenticated API through the service worker');
+  await popup.close();popup=null;
+  page=await connect();await page.viewport(1200,850);
+  const url='https://www.twitch.tv/md-dev-fixture';
+  const html=`<!doctype html><html><head><title>Money Drops playback test</title></head><body style="background:#17121f;color:white;font:18px system-ui"><h1>Isolated playback fixture</h1><video id="video" width="640" height="360" playsinline></video><canvas id="canvas" width="640" height="360" hidden></canvas><script>const c=document.querySelector('canvas'),ctx=c.getContext('2d'),v=document.querySelector('video');v.srcObject=c.captureStream(20);v.volume=1;v.muted=false;let t=0;setInterval(()=>{ctx.fillStyle='hsl('+t+++',50%,30%)';ctx.fillRect(0,0,640,360);ctx.fillStyle='white';ctx.font='30px sans-serif';ctx.fillText('Money Drops test '+t,40,180)},50);</script></body></html>`;
+  page.on('Fetch.requestPaused',async event=>{
+    try{await page.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}
+  });
+  await page.send('Fetch.enable',{patterns:[{urlPattern:'https://www.twitch.tv/*',requestStage:'Request'}]});
+  await page.navigate(url);await page.send('Page.bringToFront');
+  await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
+  await until(async()=> (await snapshot()).balanceMicro>0,'real content-script playback heartbeats earn server money');
+  check(true,'Content script → service worker → API → PostgreSQL accrual works with the popup closed');
+  await page.evaluate('document.querySelector("video").pause()');
+  await until(async()=> !(await snapshot()).running,'pause reported');await wait(1500);
+  const paused=(await snapshot()).balanceMicro;await wait(5500);
+  check((await snapshot()).balanceMicro===paused,'Paused playback does not accrue server money');
+  const plan=await fetch(api+'/v1/admin/plan',{method:'POST',headers:{Authorization:'Bearer '+config.adminToken,'Content-Type':'application/json'},body:JSON.stringify({userId:auth.userId,plan:'boost'})});assert.ok(plan.ok);
+  await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
+  await until(async()=> (await snapshot()).balanceMicro>paused,'resumed Boost playback');
+  check((await snapshot()).serverRateMicro===60000,'Server applies Boost rate while keeping the existing balance');
+  await page.evaluate('document.querySelector("video").muted=true');
+  await until(async()=> !(await snapshot()).running,'muted playback stopped');await wait(1500);
+  const muted=(await snapshot()).balanceMicro;await wait(5500);
+  check((await snapshot()).balanceMicro===muted,'Muted playback stops server accrual');
+  popup=await connect();await popup.viewport(380,580);await popup.media('dark');
+  await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
+  await until(()=>popup.evaluate('!!document.querySelector(".rate-multiplier")'),'live Boost popup');
+  check(await popup.evaluate('document.querySelector(".current-rate").textContent.includes("0,06")'),'Connected popup renders server-issued Boost');
+  await mkdir(join(root,'.qa'),{recursive:true});await popup.screenshot(join(root,'.qa',reportPrefix+'-connected-home.png'));report.screenshots.push(reportPrefix+'-connected-home.png');
+  await popup.evaluate('document.querySelector("[data-screen=premium]").click()');
+  await popup.evaluate('document.querySelector("[data-action=subscribe][data-plan=auto]")?.click()');
+  check((await snapshot()).plan==='boost','Client controls cannot self-assign or downgrade server-issued plans');
+  report.success=true;
+}finally{
+  clearInterval(ticker);
+  if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();
+  await new Promise(resolve=>server.close(resolve));await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();
+  await mkdir(join(root,'.qa'),{recursive:true});await writeFile(join(root,'.qa',reportPrefix+'-report.json'),JSON.stringify(report,null,2)+'\n');
+  await rm(fixtureRoot,{recursive:true,force:true});
+}
+console.log(JSON.stringify(report,null,2));

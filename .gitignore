@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Local secrets and environment configuration
+.env
+.env.*
+env/*
+!env/.env.development.example
+!env/.env.production.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Generated extension builds and browser reports
+release/
+.qa/
+coverage/
+.nyc_output/
+.cache/
+
+# Logs and database backups
+*.log
+npm-debug.log*
+backups/
+*.dump
+*.backup
+*.sql.gz
+
+# Operating system and editor files
+.DS_Store
+._*
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

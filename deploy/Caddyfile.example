@@ -1,0 +1,5 @@
+# Run Caddy on the same host as the production Docker stack.
+# Replace the domain with the host from env/.env.production API_PUBLIC_URL.
+api.your-domain.ru {
+    reverse_proxy 127.0.0.1:3001
+}

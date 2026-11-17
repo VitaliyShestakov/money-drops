@@ -1,0 +1,48 @@
+name: money-drops-dev
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: money_drops
+      POSTGRES_DB: money_drops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run npm run dev:setup first}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - money-drops-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U money_drops -d money_drops"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  api:
+    build: ./backend
+    environment:
+      APP_ENV: development
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://127.0.0.1:3000}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      API_HOST: 0.0.0.0
+      API_PORT: 3000
+      DATABASE_URL: postgresql://money_drops:${POSTGRES_PASSWORD}@postgres:5432/money_drops
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-money_drops_dev_bot}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHANNEL_ID: ${TELEGRAM_CHANNEL_ID:-@money_drops_app}
+      TELEGRAM_CHANNEL_URL: ${TELEGRAM_CHANNEL_URL:-https://t.me/money_drops_app}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?Run npm run dev:setup first}
+      DEV_AUTH_ENABLED: ${DEV_AUTH_ENABLED:-false}
+      REWARD_MONTHLY_MICRO: ${REWARD_MONTHLY_MICRO:-1000000000}
+      BASE_RATE_MICRO: ${BASE_RATE_MICRO:-30000}
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+volumes:
+  money-drops-postgres:

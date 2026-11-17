@@ -1,0 +1,220 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+export const PLANS = {
+  free: { name: 'Free', price: 0, multiplier: 1, automatic: false },
+  auto: { name: 'Авто', price: 99, multiplier: 1, automatic: true },
+  boost: { name: 'Буст', price: 299, multiplier: 2, automatic: true }
+};
+const hash = value => createHash('sha256').update(value).digest('hex');
+const token = () => randomBytes(32).toString('base64url');
+export const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+export function fail(status, message) { throw Object.assign(new Error(message), { status }); }
+export function sameSecret(a, b) {
+  if (!a || !b) return false;
+  return timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
+}
+const planFor = (user, now) => Number(user.plan_until) > now ? PLANS[user.plan] : PLANS.free;
+const numeric = value => Number(value || 0);
+export function eligibleSample(sample) {
+  if (!sample || !['Twitch','YouTube'].includes(sample.platform) || typeof sample.contentKey !== 'string' || sample.contentKey.length > 200) return false;
+  return sample.playing === true && sample.visible === true && sample.focused === true && sample.audible === true && sample.seeking === false && Number.isFinite(sample.position) && sample.position >= 0;
+}
+function monthAt(now) {
+  const date = new Date(now), year = date.getUTCFullYear(), month = date.getUTCMonth();
+  return { id: `${year}-${String(month+1).padStart(2,'0')}`, start: Date.UTC(year, month, 1), end: Date.UTC(year, month+1, 1) };
+}
+export class Service {
+  constructor(db, config, clock = Date.now) { this.db = db; this.config = config; this.now = clock; }
+  async period(c, now) {
+    const period = monthAt(now);
+    await c.query('INSERT INTO reward_periods(id,starts_at,ends_at,budget_micro) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [period.id,period.start,period.end,this.config.monthlyMicro]);
+    return (await c.query('SELECT * FROM reward_periods WHERE id=$1 FOR UPDATE', [period.id])).rows[0];
+  }
+  async settle(c, now = this.now()) {
+    await c.query('INSERT INTO reward_clock(id,last_at,rate_micro) VALUES(1,$1,$2) ON CONFLICT DO NOTHING', [now,this.config.baseRateMicro]);
+    const clock = (await c.query('SELECT * FROM reward_clock WHERE id=1 FOR UPDATE')).rows[0];
+    const delta = Math.max(0, now - numeric(clock.last_at));
+    if (delta < 1000) return numeric(clock.rate_micro);
+    const period = await this.period(c, now);
+    const rows = (await c.query(`SELECT s.*,u.plan,u.plan_until FROM watch_sessions s JOIN users u ON u.id=s.user_id WHERE s.active FOR UPDATE OF s`)).rows;
+    let weightedMs = 0;
+    for (const row of rows) {
+      row.effectivePlan = planFor(row, now);
+      row.pending = numeric(row.pending_ms);
+      weightedMs += numeric(row.pending_weighted_ms);
+    }
+    // Unused time budget is not banked: a burst cannot spend a month of rewards.
+    let available = Math.min(numeric(period.budget_micro)-numeric(period.allocated_micro), Math.floor(numeric(period.budget_micro) * Math.min(delta, this.config.sessionTtlMs) / (numeric(period.ends_at)-numeric(period.starts_at))));
+    const rate = weightedMs ? Math.min(this.config.baseRateMicro, Math.floor(available * 3_600_000 / weightedMs)) : this.config.baseRateMicro;
+    let total = 0;
+    for (const row of rows) {
+      const numerator = numeric(row.pending_weighted_ms) * rate + numeric(row.carry);
+      const earned = Math.min(available, Math.floor(numerator / 3_600_000));
+      available -= earned; total += earned;
+      const expired = row.plan !== 'free' && numeric(row.plan_until) <= now;
+      await c.query(`UPDATE watch_sessions SET pending_ms=0, pending_weighted_ms=0, elapsed_ms=elapsed_ms+$2, earned_micro=earned_micro+$3, carry=$4,
+        eligible=CASE WHEN $5 THEN false ELSE eligible END, reason=CASE WHEN $5 THEN 'offline' ELSE reason END,
+        active=CASE WHEN $6 OR $7 THEN false ELSE active END WHERE id=$1`,
+        [row.id,row.pending,earned,numerator % 3_600_000,now-numeric(row.last_heartbeat)>this.config.sessionTtlMs,expired,now-Math.max(numeric(row.last_heartbeat),numeric(row.created_at))>60_000]);
+      if (earned) {
+        await c.query('UPDATE users SET balance_micro=balance_micro+$2 WHERE id=$1', [row.user_id,earned]);
+        await c.query(`INSERT INTO ledger(id,user_id,type,amount_micro,session_id,period_id,platform,created_at) VALUES($1,$2,'earning',$3,$4,$5,$6,$7)`, [randomUUID(),row.user_id,earned,row.id,period.id,row.platform,now]);
+      }
+    }
+    await c.query('UPDATE reward_periods SET allocated_micro=allocated_micro+$2 WHERE id=$1', [period.id,total]);
+    await c.query('UPDATE reward_clock SET last_at=$1,rate_micro=$2 WHERE id=1', [now,rate]);
+    await c.query("UPDATE users SET plan='free',plan_until=0 WHERE plan<>'free' AND plan_until<=$1", [now]);
+    return rate;
+  }
+  async auth(bearer) {
+    if (typeof bearer !== 'string' || bearer.length > 128) fail(401,'Войдите через Telegram.');
+    const row = (await this.db.query('SELECT * FROM auth_sessions WHERE token_hash=$1 AND expires_at>$2', [hash(bearer),this.now()])).rows[0];
+    if (!row) fail(401,'Сессия истекла. Войдите снова.');
+    return row;
+  }
+  async createChallenge(installationId) {
+    if (!uuid(installationId)) fail(400,'Некорректный идентификатор установки.');
+    const id = randomUUID(), code = randomBytes(18).toString('base64url'), pollToken = token();
+    const now = this.now();
+    await this.db.query('DELETE FROM auth_challenges WHERE expires_at<$1', [now]);
+    await this.db.query('INSERT INTO auth_challenges(id,code_hash,poll_hash,installation_id,expires_at) VALUES($1,$2,$3,$4,$5)', [id,hash(code),hash(pollToken),installationId,now+this.config.authTtlMs]);
+    return { id, pollToken, expiresAt: now+this.config.authTtlMs, botUrl: `https://t.me/${this.config.botUsername}?start=${code}` };
+  }
+  async claim(code, telegramId, displayName) {
+    return this.db.transaction(async c => {
+      const row = (await c.query('SELECT * FROM auth_challenges WHERE code_hash=$1 AND expires_at>$2 AND NOT consumed FOR UPDATE',[hash(code),this.now()])).rows[0];
+      if (!row || row.telegram_id && String(row.telegram_id)!==String(telegramId)) return false;
+      await c.query('UPDATE auth_challenges SET telegram_id=$2,display_name=$3 WHERE id=$1',[row.id,String(telegramId),displayName.slice(0,80)]);
+      return true;
+    });
+  }
+  async approve(code, telegramId) {
+    const r = await this.db.query('UPDATE auth_challenges SET approved=true WHERE code_hash=$1 AND telegram_id=$2 AND expires_at>$3 AND NOT consumed RETURNING id',[hash(code),String(telegramId),this.now()]);
+    return r.rowCount > 0;
+  }
+  async issue(c, telegramId, name, installationId) {
+    const now = this.now(), authToken = token();
+    const user = (await c.query(`INSERT INTO users(id,telegram_id,display_name,created_at) VALUES($1,$2,$3,$4)
+      ON CONFLICT(telegram_id) DO UPDATE SET display_name=EXCLUDED.display_name RETURNING id`,[randomUUID(),String(telegramId),name,now])).rows[0];
+    await c.query('INSERT INTO auth_sessions(token_hash,user_id,installation_id,expires_at) VALUES($1,$2,$3,$4)',[hash(authToken),user.id,installationId,now+30*86_400_000]);
+    return { token: authToken, userId: user.id };
+  }
+  async poll(id, pollToken) {
+    if (!uuid(id) || typeof pollToken !== 'string') fail(400,'Некорректный запрос входа.');
+    return this.db.transaction(async c => {
+      const row = (await c.query('SELECT * FROM auth_challenges WHERE id=$1 AND poll_hash=$2 FOR UPDATE',[id,hash(pollToken)])).rows[0];
+      if (!row || numeric(row.expires_at)<=this.now() || row.consumed) fail(410,'Ссылка входа истекла. Начните заново.');
+      if (!row.approved) return { status: row.telegram_id ? 'channel' : 'pending' };
+      const issued = await this.issue(c,row.telegram_id,row.display_name,row.installation_id);
+      await c.query('UPDATE auth_challenges SET consumed=true WHERE id=$1',[id]);
+      return { status: 'ready', ...issued };
+    });
+  }
+  async devLogin(installationId, telegramId = '900000001') {
+    if (!uuid(installationId) || !/^\d{1,15}$/.test(String(telegramId))) fail(400,'Некорректный dev-пользователь.');
+    return this.db.transaction(c=>this.issue(c,telegramId,'Dev tester',installationId));
+  }
+  async snapshot(auth) {
+    return this.db.transaction(async c => {
+      const now = this.now(), rate = await this.settle(c,now);
+      const user = (await c.query('SELECT * FROM users WHERE id=$1',[auth.user_id])).rows[0];
+      const session = (await c.query('SELECT * FROM watch_sessions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1',[auth.user_id])).rows[0];
+      const history = (await c.query(`SELECT * FROM ledger WHERE user_id=$1 ORDER BY created_at DESC LIMIT 60`,[auth.user_id])).rows;
+      const withdrawals = (await c.query('SELECT * FROM withdrawals WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10',[auth.user_id])).rows;
+      const todayStart = Date.parse(new Date(now+3*3_600_000).toISOString().slice(0,10)+'T00:00:00Z')-3*3_600_000;
+      const today = numeric((await c.query("SELECT COALESCE(SUM(amount_micro),0) n FROM ledger WHERE user_id=$1 AND type='earning' AND created_at >=$2",[auth.user_id,todayStart])).rows[0].n);
+      const totalEarned = numeric((await c.query("SELECT COALESCE(SUM(amount_micro),0) n FROM ledger WHERE user_id=$1 AND type='earning'",[auth.user_id])).rows[0].n);
+      const plan = planFor(user,now), own = session?.installation_id===auth.installation_id;
+      return {
+        version:1,auth:'ready',channelSubscribed:true,profile:{name:user.display_name},plan:plan===PLANS.free?'free':user.plan,planUntil:numeric(user.plan_until),autoStart:user.auto_start,
+        balanceMicro:numeric(user.balance_micro),reservedMicro:numeric(user.reserved_micro),todayMicro:today,totalEarnedMicro:totalEarned,
+        sessionId:session?.id||null,lastSeq:session?.last_seq||0,running:!!(own&&session.active&&session.eligible&&session.reason==='playing'&&now-numeric(session.last_heartbeat)<=this.config.sessionTtlMs),
+        armed:!!(own&&session.active),otherInstallation:!!(session?.active&&!own),reason:session?.reason||'waiting',
+        elapsedMs:numeric(session?.elapsed_ms),sessionEarnedMicro:numeric(session?.earned_micro),carry:0,
+        serverRateMicro:rate*plan.multiplier,settledAt:now,projectionUntil:now,
+        scenario:session?.platform==='YouTube'?'youtube':'twitch',
+        history:history.map(r=>({id:r.id,type:r.type,platform:r.platform,amountMicro:numeric(r.amount_micro),at:numeric(r.created_at),status:withdrawals.find(w=>w.id===r.id)?.status})),
+        withdrawals:withdrawals.map(w=>({id:w.id,amountMicro:numeric(w.amount_micro),wallet:'•••• '+w.wallet.slice(-4),at:numeric(w.created_at),status:w.status}))
+      };
+    });
+  }
+  async start(auth) {
+    return this.db.transaction(async c => {
+      const existing = (await c.query('SELECT * FROM watch_sessions WHERE user_id=$1 AND active',[auth.user_id])).rows[0];
+      if (existing) {
+        if (existing.installation_id!==auth.installation_id) fail(409,'Сессия уже запущена на другом устройстве.');
+        return { id:existing.id };
+      }
+      const id=randomUUID();
+      await c.query('INSERT INTO watch_sessions(id,user_id,installation_id,created_at) VALUES($1,$2,$3,$4)',[id,auth.user_id,auth.installation_id,this.now()]);
+      return { id };
+    });
+  }
+  async stop(auth) {
+    await this.db.transaction(async c=>{
+      await this.settle(c);
+      await c.query('UPDATE watch_sessions SET active=false,eligible=false,pending_ms=0,pending_weighted_ms=0,reason=$3 WHERE user_id=$1 AND installation_id=$2 AND active',[auth.user_id,auth.installation_id,'stopped']);
+      await c.query('UPDATE users SET auto_start=false WHERE id=$1',[auth.user_id]);
+    });
+  }
+  async heartbeat(auth, input) {
+    if (!uuid(input.id) || !Number.isSafeInteger(input.seq) || input.seq<1 || input.seq>2_000_000_000) fail(400,'Некорректный сигнал сессии.');
+    return this.db.transaction(async c=>{
+      const now=this.now();
+      const row=(await c.query('SELECT * FROM watch_sessions WHERE id=$1 AND user_id=$2 AND installation_id=$3 AND active FOR UPDATE',[input.id,auth.user_id,auth.installation_id])).rows[0];
+      if (!row) fail(409,'Сессия просмотра завершена.');
+      if (input.seq<=row.last_seq) return { duplicate:true };
+      const sample=input.sample, elapsed=now-numeric(row.last_heartbeat);
+      const valid=eligibleSample(sample);
+      const progress=valid && row.last_position!==null && sample.contentKey===row.content_key && sample.position>row.last_position && sample.position-row.last_position<=elapsed/1000*3+2;
+      const continuous=valid && row.eligible && elapsed>0 && elapsed<=this.config.sessionTtlMs && progress;
+      const user=(await c.query('SELECT plan,plan_until FROM users WHERE id=$1',[auth.user_id])).rows[0];
+      const multiplier=planFor(user,now).multiplier;
+      const reason=!sample?.playing?'paused':!sample?.visible?'hidden':!sample?.focused?'hidden':!sample?.audible?'muted':!progress?'waiting':'playing';
+      await c.query(`UPDATE watch_sessions SET last_seq=$2,last_heartbeat=$3,last_position=$4,content_key=$5,platform=$6,eligible=$7,reason=$8,pending_ms=pending_ms+$9,pending_weighted_ms=pending_weighted_ms+$10 WHERE id=$1`,
+        [row.id,input.seq,now,valid?sample.position:null,valid?sample.contentKey:'',valid?sample.platform:row.platform,valid,reason,continuous?elapsed:0,continuous?elapsed*multiplier:0]);
+      await this.settle(c,now);
+      return { accepted:true,eligible:valid&&progress };
+    });
+  }
+  async setAuto(auth, value) {
+    if (typeof value!=='boolean') fail(400,'Некорректная настройка.');
+    const user=(await this.db.query('SELECT * FROM users WHERE id=$1',[auth.user_id])).rows[0];
+    if (value&&!planFor(user,this.now()).automatic) fail(403,'Автозапуск доступен с подпиской.');
+    await this.db.query('UPDATE users SET auto_start=$2 WHERE id=$1',[auth.user_id,value]);
+  }
+  async grantPlan(userId, plan) {
+    if (!uuid(userId)||!PLANS[plan]) fail(400,'Некорректный тариф.');
+    await this.db.transaction(async c=>{
+      await this.settle(c);
+      await c.query('UPDATE users SET plan=$2,plan_until=$3,auto_start=$4 WHERE id=$1',[userId,plan,plan==='free'?0:this.now()+30*86_400_000,plan!=='free']);
+      await c.query("UPDATE watch_sessions SET last_heartbeat=$2,last_position=NULL,eligible=false,reason='waiting' WHERE user_id=$1 AND active",[userId,this.now()]);
+    });
+  }
+  async withdraw(auth, wallet, requestKey) {
+    if (!/^4100\d{7,16}$/.test(wallet||'') || !uuid(requestKey)) fail(400,'Укажите корректный кошелёк ЮMoney.');
+    return this.db.transaction(async c=>{
+      const existing=(await c.query('SELECT id FROM withdrawals WHERE user_id=$1 AND request_key=$2',[auth.user_id,requestKey])).rows[0];
+      if (existing) return existing;
+      await this.settle(c);
+      const user=(await c.query('SELECT * FROM users WHERE id=$1 FOR UPDATE',[auth.user_id])).rows[0];
+      if (numeric(user.balance_micro)<10_000_000) fail(400,'Минимальная сумма вывода — 10 тестовых ₽.');
+      const recent=(await c.query('SELECT id FROM withdrawals WHERE user_id=$1 AND created_at>$2',[auth.user_id,this.now()-30*86_400_000])).rows;
+      if (recent.length) fail(409,'Заявку можно создать один раз за 30 дней.');
+      const id=randomUUID(), amount=numeric(user.balance_micro);
+      await c.query('INSERT INTO withdrawals(id,user_id,request_key,amount_micro,wallet,created_at) VALUES($1,$2,$3,$4,$5,$6)',[id,auth.user_id,requestKey,amount,wallet,this.now()]);
+      await c.query('UPDATE users SET balance_micro=0,reserved_micro=reserved_micro+$2 WHERE id=$1',[auth.user_id,amount]);
+      await c.query("INSERT INTO ledger(id,user_id,type,amount_micro,created_at) VALUES($1,$2,'withdrawal',$3,$4)",[id,auth.user_id,amount,this.now()]);
+      return { id };
+    });
+  }
+  async resolveWithdrawal(id, status) {
+    if (!uuid(id)||!['test_paid','rejected'].includes(status)) fail(400,'Некорректный статус.');
+    await this.db.transaction(async c=>{
+      const w=(await c.query('SELECT * FROM withdrawals WHERE id=$1 FOR UPDATE',[id])).rows[0];
+      if (!w) fail(404,'Заявка не найдена.');
+      if (w.status!=='pending') return;
+      await c.query('UPDATE withdrawals SET status=$2 WHERE id=$1',[id,status]);
+      await c.query('UPDATE users SET reserved_micro=reserved_micro-$2,balance_micro=balance_micro+$3 WHERE id=$1',[w.user_id,w.amount_micro,status==='rejected'?w.amount_micro:0]);
+    });
+  }
+}

@@ -1,0 +1,76 @@
+import { API_URL, BUILD_ENV } from './runtime-config.js';
+const API=API_URL;
+const AUTH=BUILD_ENV==='production'?'money-drops-production-auth':'money-drops-dev-auth',INSTALL=BUILD_ENV==='production'?'money-drops-production-installation-id':'money-drops-installation-id',CHALLENGE=BUILD_ENV==='production'?'money-drops-production-login-challenge':'money-drops-login-challenge',ENV='money-drops-environment';
+let chain=Promise.resolve();
+chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).catch(()=>{});
+async function installation(){let value=(await chrome.storage.local.get(INSTALL))[INSTALL];if(!value){value=crypto.randomUUID();await chrome.storage.local.set({[INSTALL]:value});}return value;}
+async function request(path,body,method){
+  const auth=(await chrome.storage.local.get(AUTH))[AUTH];
+  let response;
+  try{response=await fetch(API+path,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(8000)});}catch{throw new Error(BUILD_ENV==='production'?'Сервер временно недоступен. Попробуйте позже.':'Backend недоступен. Запустите dev-стенд.');}
+  const serverEnvironment=response.headers.get('X-Money-Drops-Environment');
+  if((serverEnvironment&&serverEnvironment!==BUILD_ENV)||(BUILD_ENV==='production'&&!serverEnvironment))throw new Error('Окружение сервера не совпадает со сборкой расширения.');
+  const data=await response.json();
+  if(!response.ok){if(response.status===401)await chrome.storage.local.remove(AUTH);throw new Error(data.error||'Ошибка dev-сервера.');}
+  return data;
+}
+async function activeSample(){
+  const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+  if(!tab?.id||!/^https:\/\/(?:www\.)?(?:youtube\.com|twitch\.tv)\//.test(tab.url||''))return null;
+  try{const sample=await chrome.tabs.sendMessage(tab.id,{type:'MD_GET_SAMPLE'});return await enrich(sample,tab);}catch{return null;}
+}
+async function enrich(sample,tab){const window=await chrome.windows.get(tab.windowId);return {...sample,visible:sample.visible&&tab.active,focused:window.focused&&window.state!=='minimized',audible:sample.audible&&!tab.mutedInfo?.muted};}
+async function sendHeartbeat(sample, receivedAt=Date.now()){
+  if(Date.now()-receivedAt>5000)return;
+  if(BUILD_ENV!=='production'&&(await chrome.storage.local.get(ENV))[ENV]==='demo')return;
+  if(!(await chrome.storage.local.get(AUTH))[AUTH])return;
+  let state=await request('/v1/me');
+  if(Date.now()-receivedAt>5000)return;
+  if(!state.armed&&state.autoStart&&state.plan!=='free'&&sample.playing&&sample.visible&&sample.focused&&sample.audible&&!state.otherInstallation){await request('/v1/sessions/start',{});state=await request('/v1/me');}
+  if(!state.armed)return;
+  const key='md-seq-'+state.sessionId;
+  const seq=Math.max((await chrome.storage.session.get(key))[key]||0,state.lastSeq||0)+1;
+  await chrome.storage.session.set({[key]:seq});
+  await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample});
+}
+async function command(message){
+  switch(message.action){
+    case 'config':return request('/v1/config');
+    case 'state':return {...await request('/v1/me'),media:await activeSample()};
+    case 'login':{
+      let challenge=(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];
+      if(!challenge||challenge.expiresAt<Date.now()){
+        challenge=await request('/v1/auth/start',{installationId:await installation()});
+        await chrome.storage.session.set({[CHALLENGE]:challenge});
+      }
+      await chrome.tabs.create({url:challenge.botUrl});return {auth:'channel'};
+    }
+    case 'poll':{
+      const challenge=(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];
+      if(!challenge)return {status:'guest'};
+      const result=await request('/v1/auth/poll',{id:challenge.id,pollToken:challenge.pollToken});
+      if(result.status==='ready'){await chrome.storage.local.set({[AUTH]:result.token});await chrome.storage.session.remove(CHALLENGE);}
+      return {status:result.status};
+    }
+    case 'pending':return !!(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];
+    case 'channel':{const config=await request('/v1/config');if(!/^https:\/\/t\.me\/[A-Za-z0-9_]+$/.test(config.channelUrl))throw new Error('Некорректный адрес канала.');await chrome.tabs.create({url:config.channelUrl});return {};}
+    case 'start':await request('/v1/sessions/start',{});{const sample=await activeSample();if(sample)await sendHeartbeat(sample);}return command({action:'state'});
+    case 'stop':await request('/v1/sessions/stop',{});return command({action:'state'});
+    case 'autostart':await request('/v1/settings',{autoStart:!!message.value},'PATCH');return command({action:'state'});
+    case 'withdraw':await request('/v1/withdrawals',{wallet:message.wallet,requestKey:message.requestKey});return command({action:'state'});
+    case 'logout':try{await request('/v1/logout',{});}finally{await chrome.storage.local.remove(AUTH);await chrome.storage.session.remove(CHALLENGE);}return {};
+    case 'admin':if(BUILD_ENV==='production')throw new Error('Команда недоступна.');await chrome.tabs.create({url:API+'/admin'});return {};
+    default:throw new Error('Неизвестная команда.');
+  }
+}
+chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  if(sender.id!==chrome.runtime.id)return false;
+  if(message.type==='MD_SAMPLE'&&sender.tab&&/^https:\/\/(?:www\.)?(?:youtube\.com|twitch\.tv)\//.test(sender.url||'')){
+    const receivedAt=Date.now();
+    chain=chain.catch(()=>{}).then(async()=>{if(Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),receivedAt);}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
+  }
+  if(message.type==='MD_COMMAND'&&sender.url?.split('?')[0]===chrome.runtime.getURL('popup.html')){
+    chain=chain.catch(()=>{}).then(()=>command(message)).then(value=>respond({ok:true,value})).catch(error=>respond({ok:false,error:error.message}));return true;
+  }
+  return false;
+});

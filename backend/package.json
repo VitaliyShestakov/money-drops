@@ -1,0 +1,17 @@
+{
+  "name": "money-drops-backend",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=../env/.env.development src/main.js",
+    "test": "node --test test/*.test.js",
+    "test:integration": "node --env-file-if-exists=../env/.env.development --test test/integration.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.16.3"
+  }
+}

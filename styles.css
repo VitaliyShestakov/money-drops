@@ -28,3 +28,5 @@ body,#app{height:min(580px,100dvh)}html{overflow:hidden}html[data-preview]{overf
 .environment-label{margin-top:18px}#environment{width:100%;padding:9px 10px;border:1px solid #ac81df35;border-radius:8px;background:#221a2d;color:#e4d7f1;font-size:10px}.screen-settings:has(#environment) .settings-footer{margin-top:18px}
 
 button.demo-label{background:transparent;font-family:inherit}button.demo-label:hover{background:#ac81df14}
+
+.viewing-details{min-width:0;flex:1}.session-platform .viewing-creator,.session-platform .viewing-tab{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.session-platform .timer{flex:none}

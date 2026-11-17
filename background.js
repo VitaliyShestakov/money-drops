@@ -43,7 +43,7 @@ async function enrich(sample,tab){
   // MessageSender.tab may be stale by the time a queued sample is processed.
   const current=await chrome.tabs.get(tab.id),window=await chrome.windows.get(current.windowId);
   const focusedPopup=[...popupFocus.values()].some(popup=>popup.windowId===current.windowId&&Date.now()-popup.at<5000);
-  return {...sample,visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
+  return {...sample,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
 }
 async function sendHeartbeat(sample, receivedAt=Date.now()){
   if(Date.now()-receivedAt>5000)return;
@@ -56,7 +56,9 @@ async function sendHeartbeat(sample, receivedAt=Date.now()){
   const key='md-seq-'+state.sessionId;
   const seq=Math.max((await chrome.storage.session.get(key))[key]||0,state.lastSeq||0)+1;
   await chrome.storage.session.set({[key]:seq});
-  await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample});
+  // Viewing labels stay in the extension; accounting needs only playback proof.
+  const {platform,contentKey,playing,visible,focused,audible,seeking,position}=sample;
+  await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,playing,visible,focused,audible,seeking,position}});
 }
 async function command(message){
   switch(message.action){

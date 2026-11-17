@@ -63,8 +63,8 @@ try{
   check(true,'Popup start command reaches authenticated API through the service worker');
   await popup.close();popup=null;
   page=await connect();await page.viewport(1200,850);
-  const url='https://www.twitch.tv/md-dev-fixture';
-  const html=`<!doctype html><html><head><title>Money Drops playback test</title></head><body style="background:#17121f;color:white;font:18px system-ui"><h1>Isolated playback fixture</h1><video id="video" width="640" height="360" playsinline></video><canvas id="canvas" width="640" height="360" hidden></canvas><script>const c=document.querySelector('canvas'),ctx=c.getContext('2d'),v=document.querySelector('video');v.srcObject=c.captureStream(20);v.volume=1;v.muted=false;let t=0;setInterval(()=>{ctx.fillStyle='hsl('+t+++',50%,30%)';ctx.fillRect(0,0,640,360);ctx.fillStyle='white';ctx.font='30px sans-serif';ctx.fillText('Money Drops test '+t,40,180)},50);</script></body></html>`;
+  const url='https://www.twitch.tv/money_drops_test';
+  const html=`<!doctype html><html><head><title>Money Drops playback &lt;test&gt; - Twitch</title></head><body style="background:#17121f;color:white;font:18px system-ui"><h1>Isolated playback fixture</h1><video id="video" width="640" height="360" playsinline></video><canvas id="canvas" width="640" height="360" hidden></canvas><script>const c=document.querySelector('canvas'),ctx=c.getContext('2d'),v=document.querySelector('video');v.srcObject=c.captureStream(20);v.volume=1;v.muted=false;let t=0;setInterval(()=>{ctx.fillStyle='hsl('+t+++',50%,30%)';ctx.fillRect(0,0,640,360);ctx.fillStyle='white';ctx.font='30px sans-serif';ctx.fillText('Money Drops test '+t,40,180)},50);</script></body></html>`;
   page.on('Fetch.requestPaused',async event=>{
     try{await page.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}
   });
@@ -85,11 +85,22 @@ try{
   await until(async()=>{const targets=await control.send('Target.getTargets',{filter:[{}]});nativeTarget=targets.targetInfos.find(t=>t.type==='page'&&t.url===`chrome-extension://${installed.id}/popup.html`);return !!nativeTarget;},'native popup opens');
   popup=await connect(nativeTarget.targetId);
   await until(()=>popup.evaluate('!!document.querySelector(".balance-card")'),'native popup authenticated');
+  await until(()=>popup.evaluate('document.querySelector(".viewing-creator").textContent.includes("money_drops_test")'),'current streamer label');
+  check(await popup.evaluate('document.querySelector(".viewing-creator").textContent === "Twitch · money_drops_test"'),'Native popup displays the current streamer');
+  check(await popup.evaluate('document.querySelector(".viewing-tab").textContent === "Money Drops playback <test> - Twitch" && !document.querySelector(".viewing-tab test")'),'Current tab title renders as text without interpreting page markup');
+  await popup.evaluate('globalThis.originalRequestAnimationFrame=requestAnimationFrame;window.requestAnimationFrame=()=>0;');
+
   // Windows can mark the owning browser window unfocused while its action popup has focus.
   await worker.send('Runtime.evaluate',{expression:`chrome.windows.get=async(...args)=>({...await originalWindowGet(...args),focused:false});`});
   const nativeBefore=(await snapshot()).balanceMicro;
+  const nativeEarnedBefore=(await snapshot()).sessionEarnedMicro;
   await wait(6500);
   check((await snapshot()).balanceMicro>nativeBefore,'Focused native popup preserves accrual when Chrome reports its owner window unfocused');
+  await until(async()=>await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')>nativeEarnedBefore/1e6,'counter advances without animation frames');
+  check(true,'Confirmed earnings counter advances even when Chrome suspends popup animation frames');
+  check(await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')<=(await snapshot()).sessionEarnedMicro/1e6,'Displayed counter never exceeds server-confirmed earnings');
+  await popup.evaluate('window.requestAnimationFrame=originalRequestAnimationFrame;delete globalThis.originalRequestAnimationFrame;');
+
   check(await popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'Native popup shows the underlying media tab as active');
   await page.evaluate('document.querySelector("video").pause()');
   await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".session-badge").textContent.includes("На паузе")'),'paused native popup');

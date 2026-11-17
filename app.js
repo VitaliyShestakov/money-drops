@@ -99,6 +99,11 @@ function balance(cls = '') { return `<span class="balance-value ${cls}">${money(
 function home() {
   const scenario = SCENARIOS[state.scenario];
   const active = state.running;
+  const viewing = backendMode ? state.media : null;
+  const currentPlatform = viewing?.platform || scenario.platform;
+  const creator = viewing?.creator;
+  const currentTitle = viewing?.title;
+
   const sessionStarted = backendMode ? state.armed : active;
   const liveReasons = {waiting:'Откройте видео на Twitch или YouTube.',paused:'Продолжите воспроизведение видео.',muted:'Включите звук в плеере и вкладке.',hidden:'Вернитесь на вкладку с видео.',offline:'Ожидаем новые сигналы просмотра.',stopped:'Запустите сессию для учёта просмотра.'};
   const liveReason = state.otherInstallation ? 'Сессия работает на другом устройстве.' : liveReasons[state.reason] || 'Начисления подтверждаются сервером.';
@@ -107,7 +112,7 @@ function home() {
 
   return `<section class="balance-card"><div class="balance-top"><span>${backendMode ? 'Тестовый баланс' : 'Ваш баланс'}</span><button class="plain-button" data-screen="wallet">Вывести ${icon('arrow')}</button></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> ₽ <span>сегодня</span></span><span class="wallet-caption">Доступно к выводу</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
   <div class="section-heading"><h2>Ваша сессия</h2><span class="session-badge ${active ? 'active' : ''}"><i></i>${active ? 'В эфире' : backendMode && state.armed ? liveStatus : blocked ? 'Пауза' : 'Не запущена'}</span></div>
-  <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon ${state.scenario === 'youtube' ? 'is-youtube' : ''}">${icon(state.scenario === 'youtube' ? 'youtube' : 'twitch')}</span><div><strong>${scenario.platform}</strong><span>${active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
+  <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon ${currentPlatform === 'YouTube' ? 'is-youtube' : ''}">${icon(currentPlatform === 'YouTube' ? 'youtube' : 'twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
   <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ ${rateMoney(rateMicro(state))} <small>₽/час</small>${planInfo(state).multiplier === 2 ? '<span class="rate-multiplier">×2</span>' : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>₽</small></strong></div></div>
   <button class="primary-button session-button ${active ? 'running-button' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${blocked ? 'disabled' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionStarted ? 'Остановить' : 'Начать заработок'}${active ? '<span class="equalizer"><i></i><i></i><i></i></span>' : ''}</button>
   <p class="session-caption ${blocked ? 'warning-text' : ''}">${backendMode ? (active ? 'Подтверждённые сервером тестовые начисления.' : liveReason) : blocked ? scenario.reason : active ? (backendMode ? 'Счётчик — оценка. Баланс подтверждает сервер.' : 'Смотрите как обычно. Остальное — мы.') : 'Запустите сессию и смотрите любимое.'}</p></section>
@@ -282,10 +287,11 @@ async function refreshRemote() {
       }
     }
     const next = await remote('state');
-    const mediaChanged = ['playing','visible','focused','audible'].some(key => state.media?.[key] !== next.media?.[key]);
+    const mediaChanged = ['playing','visible','focused','audible','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
     const important = mediaChanged || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);
     if (important) render();
+    else paintSessionCounter();
   } catch (error) {
     if (state.auth === 'ready') { state.running = false; state.serverError = error.message; render(); }
   } finally { refreshing = false; }
@@ -305,7 +311,8 @@ setInterval(() => {
   document.querySelectorAll('.balance-value').forEach(el => { el.textContent = money(state.balanceMicro); });
   document.querySelectorAll('.today-value').forEach(el => { el.textContent = money(state.todayMicro); });
   document.querySelectorAll('.timer').forEach(el => { el.textContent = sessionTime(state.elapsedMs); });
-  if (!state.running || reducedMotion.matches) paintSessionCounter(false);
+  // Chrome may suspend animation frames in a native popup; keep confirmed values fresh.
+  paintSessionCounter(!reducedMotion.matches);
   if (backendMode && ++ticks % 2 === 0) refreshRemote();
   else if (!backendMode && (++ticks % 5 === 0 || previous !== state.running)) save();
 }, 1000);

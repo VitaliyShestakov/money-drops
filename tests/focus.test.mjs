@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-const source=(await readFile(new URL('../background.js',import.meta.url),'utf8')).replace("import { API_URL, BUILD_ENV } from './runtime-config.js';", "const API_URL='http://127.0.0.1:3000', BUILD_ENV='development';");
+const source=(await readFile(new URL('../background.js',import.meta.url),'utf8')).replace("import { toolbarBadge } from './toolbar.js';",'').replace("import { API_URL, BUILD_ENV } from './runtime-config.js';", "const API_URL='http://127.0.0.1:3000', BUILD_ENV='development';");
 const event=()=>({listeners:[],addListener(fn){this.listeners.push(fn);},async emit(value){await Promise.all(this.listeners.map(fn=>fn(value)));}});
 function fixture(){
   let now=1000;

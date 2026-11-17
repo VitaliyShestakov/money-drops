@@ -34,7 +34,7 @@ async function protocol(url){
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,timeout=20000){const end=Date.now()+timeout;do{if(await fn())return;await wait(250);}while(Date.now()<end);throw new Error('Timed out: '+label);}
 try{
-  for(const name of ['manifest.json','popup.html','styles.css','app.js','model.js','background.js','content.js','client.js','assets'])await cp(join(root,name),join(fixtureRoot,name),{recursive:true});
+  for(const name of ['manifest.json','popup.html','styles.css','app.js','model.js','background.js','toolbar.js','content.js','client.js','assets'])await cp(join(root,name),join(fixtureRoot,name),{recursive:true});
   await writeFile(join(fixtureRoot,'runtime-config.js'),`export const API_URL = ${JSON.stringify(api)};\nexport const BUILD_ENV = ${JSON.stringify(fixtureEnvironment)};\n`);
   const version=await(await fetch((process.env.MONEY_DROPS_DEBUG_URL||'http://127.0.0.1:9237')+'/json/version')).json();control=await protocol(version.webSocketDebuggerUrl);
   const installed=await control.send('Extensions.loadUnpacked',{path:fixtureRoot});
@@ -79,6 +79,12 @@ try{
   const workerTargets=await(await fetch((process.env.MONEY_DROPS_DEBUG_URL||'http://127.0.0.1:9237')+'/json/list')).json();
   const workerTarget=workerTargets.find(t=>t.type==='service_worker'&&t.url===`chrome-extension://${installed.id}/background.js`);
   worker=await protocol(workerTarget.webSocketDebuggerUrl);
+  const badge=async()=>{const result=await worker.send('Runtime.evaluate',{expression:'chrome.action.getBadgeText({})',awaitPromise:true,returnByValue:true});return result.result.value;};
+  await until(async()=>await badge()==='✓','green badge with popup closed');
+  check(true,'Toolbar badge confirms active accrual while the popup is closed');
+  const tooltip=await worker.send('Runtime.evaluate',{expression:'chrome.action.getTitle({})',awaitPromise:true,returnByValue:true});
+  check(tooltip.result.value.includes('Тестовый баланс:'),'Toolbar tooltip includes the server balance');
+
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalWindowGet=chrome.windows.get;'});
   await control.send('Extensions.triggerAction',{id:installed.id,targetId:mediaTab?.targetId??page.id});
   let nativeTarget;
@@ -107,6 +113,7 @@ try{
   check(await popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'Native popup shows the underlying media tab as active');
   await page.evaluate('document.querySelector("video").pause()');
   await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".session-badge").textContent.includes("На паузе")'),'paused native popup');
+  await until(async()=>await badge()==='II','paused badge');check(true,'Toolbar badge switches to pause when the video pauses');
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalTabGet=chrome.tabs.get;chrome.tabs.get=async(...args)=>({...await originalTabGet(...args),active:false});'});
   await until(()=>popup.evaluate('document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'inactive condition updates while already paused');
   check(true,'Popup refreshes tab activity even when the session remains paused');
@@ -116,7 +123,6 @@ try{
 
   await popup.close();popup=null;
   await worker.send('Runtime.evaluate',{expression:'chrome.windows.get=originalWindowGet;delete globalThis.originalWindowGet;'});
-  worker.close();worker=null;
   await page.send('Page.bringToFront');
   await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
   await until(async()=>(await snapshot()).running,'playback resumes after closing native popup');
@@ -133,6 +139,13 @@ try{
   await until(async()=> !(await snapshot()).running,'muted playback stopped');await wait(1500);
   const muted=(await snapshot()).balanceMicro;await wait(5500);
   check((await snapshot()).balanceMicro===muted,'Muted playback stops server accrual');
+  await until(async()=>await badge()==='II','muted badge');
+  check(true,'Toolbar badge reflects muted playback with the popup closed');
+  await worker.send('Runtime.evaluate',{expression:'globalThis.originalFetch=fetch;globalThis.fetch=async()=>{throw new TypeError("Isolated offline fixture");};'});
+  await until(async()=>await badge()==='!','offline badge');
+  check(true,'Toolbar badge reports unavailable API without keeping a stale green status');
+  await worker.send('Runtime.evaluate',{expression:'globalThis.fetch=originalFetch;delete globalThis.originalFetch;'});
+
   popup=await connect();await popup.viewport(380,580);await popup.media('dark');
   await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
   await until(()=>popup.evaluate('!!document.querySelector(".rate-multiplier")'),'live Boost popup');
@@ -141,6 +154,14 @@ try{
   await popup.evaluate('document.querySelector("[data-screen=premium]").click()');
   await popup.evaluate('document.querySelector("[data-action=subscribe][data-plan=auto]")?.click()');
   check((await snapshot()).plan==='boost','Client controls cannot self-assign or downgrade server-issued plans');
+  await popup.evaluate('chrome.runtime.sendMessage({type:"MD_COMMAND",action:"logout"})');
+  await until(async()=>await badge()==='','cleared badge on logout');
+  check(true,'Logout clears the toolbar badge');
+  if(!production){
+    await popup.evaluate('chrome.storage.local.set({"money-drops-environment":"demo"})');
+    await until(async()=>await badge()==='D','demo badge');check(true,'Demo is labelled separately from confirmed accrual');
+  }
+
   report.success=true;
 }finally{
   clearInterval(ticker);

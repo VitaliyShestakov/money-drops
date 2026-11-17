@@ -11,7 +11,7 @@ export async function buildExtension(environment, apiUrl, output = join(root, 'r
   const staging = await mkdtemp(join(tmpdir(), 'money-drops-package-'));
   const directory = join(output, short), archive = join(output, 'money-drops-' + short + '.zip');
   try {
-    for (const entry of ['popup.html', 'styles.css', 'app.js', 'model.js', 'background.js', 'content.js', 'client.js', 'assets']) await cp(join(root, entry), join(staging, entry), { recursive: true });
+    for (const entry of ['popup.html', 'styles.css', 'app.js', 'model.js', 'background.js', 'toolbar.js', 'content.js', 'client.js', 'assets']) await cp(join(root, entry), join(staging, entry), { recursive: true });
     const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
     manifest.name = production ? 'Money Drops' : 'Money Drops · Dev';
     manifest.action.default_title = manifest.name;

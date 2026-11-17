@@ -1,16 +1,59 @@
 import { API_URL, BUILD_ENV } from './runtime-config.js';
+import { toolbarBadge } from './toolbar.js';
 const API=API_URL;
 const AUTH=BUILD_ENV==='production'?'money-drops-production-auth':'money-drops-dev-auth',INSTALL=BUILD_ENV==='production'?'money-drops-production-installation-id':'money-drops-installation-id',CHALLENGE=BUILD_ENV==='production'?'money-drops-production-login-challenge':'money-drops-login-challenge',ENV='money-drops-environment';
 let chain=Promise.resolve();
 const popupFocus=new Map();
+let toolbarState,toolbarOffline=false,proofAt=0,proofTabId,proofTimer;
+let toolbarRevision=0,toolbarKey='',toolbarWrites=Promise.resolve();
+async function refreshToolbar(){
+  if(!chrome.action)return;
+  const revision=++toolbarRevision;
+  try{
+    const stored=await chrome.storage.local.get([ENV,AUTH]);
+    const demo=BUILD_ENV!=='production'&&stored[ENV]==='demo';
+    const media=stored[AUTH]&&!demo?await activeSample():null;
+    const view=toolbarBadge({state:toolbarState,media,authenticated:!!stored[AUTH],demo,offline:toolbarOffline,proofAt,proofTabId,production:BUILD_ENV==='production'});
+    const key=JSON.stringify(view);
+    toolbarWrites=toolbarWrites.catch(()=>{}).then(async()=>{
+      if(revision!==toolbarRevision||key===toolbarKey)return;
+      await Promise.all([chrome.action.setBadgeText({text:view.text}),chrome.action.setBadgeBackgroundColor({color:view.color}),chrome.action.setBadgeTextColor({color:'#ffffff'}),chrome.action.setTitle({title:view.title})]);
+      toolbarKey=key;
+    });
+    await toolbarWrites;
+  }catch{/* A closed browser context must not interrupt accounting. */}
+}
+function toolbarConnectionLost(){toolbarOffline=true;void refreshToolbar();}
+function toolbarProof(state,sample,accepted){
+  toolbarState={...state,running:accepted.eligible===true};toolbarOffline=false;
+  proofAt=accepted.eligible?Date.now():0;proofTabId=sample.tabId;
+  clearTimeout(proofTimer);
+  if(proofAt)proofTimer=setTimeout(()=>void refreshToolbar(),15_050);
+  void refreshToolbar();
+}
+if(chrome.action){
+  chrome.runtime.onStartup.addListener(()=>void refreshToolbar());
+  chrome.runtime.onInstalled.addListener(()=>void refreshToolbar());
+  chrome.tabs.onActivated.addListener(()=>void refreshToolbar());
+  chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===proofTabId){proofAt=0;clearTimeout(proofTimer);}void refreshToolbar();});
+  chrome.tabs.onUpdated.addListener((tabId,change)=>{if(change.status||change.mutedInfo||change.audible!==undefined)void refreshToolbar();});
+  chrome.windows.onFocusChanged.addListener(()=>void refreshToolbar());
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area!=='local'||(!changes[ENV]&&!changes[AUTH]))return;
+    proofAt=0;clearTimeout(proofTimer);toolbarState=undefined;toolbarOffline=false;
+    void refreshToolbar();
+  });
+  void refreshToolbar();
+}
+
 chrome.runtime.onConnect.addListener(port=>{
   const sender=port.sender;
   if(port.name!=='MD_POPUP_FOCUS'||sender?.id!==chrome.runtime.id||sender.tab||sender.url?.split('?')[0]!==chrome.runtime.getURL('popup.html'))return;
   let disconnected=false,revision=0;
-  port.onDisconnect.addListener(()=>{disconnected=true;revision++;popupFocus.delete(port);});
+  port.onDisconnect.addListener(()=>{disconnected=true;revision++;popupFocus.delete(port);void refreshToolbar();});
   port.onMessage.addListener(async message=>{
     const current=++revision;
-    if(message?.focused!==true||!Number.isInteger(message.windowId)||message.windowId<0||typeof message.documentId!=='string'){popupFocus.delete(port);return;}
+    if(message?.focused!==true||!Number.isInteger(message.windowId)||message.windowId<0||typeof message.documentId!=='string'){popupFocus.delete(port);void refreshToolbar();return;}
     const documentId=sender.documentId||message.documentId;
     try{
       // Only Chrome's real action popup may compensate for its owner's lost focus.
@@ -20,6 +63,7 @@ chrome.runtime.onConnect.addListener(port=>{
         else popupFocus.delete(port);
       }
     }catch{if(current===revision)popupFocus.delete(port);}
+    void refreshToolbar();
   });
 });
 chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).catch(()=>{});
@@ -27,11 +71,12 @@ async function installation(){let value=(await chrome.storage.local.get(INSTALL)
 async function request(path,body,method){
   const auth=(await chrome.storage.local.get(AUTH))[AUTH];
   let response;
-  try{response=await fetch(API+path,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(8000)});}catch{throw new Error(BUILD_ENV==='production'?'Сервер временно недоступен. Попробуйте позже.':'Backend недоступен. Запустите dev-стенд.');}
+  try{response=await fetch(API+path,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(8000)});}catch{toolbarConnectionLost();throw new Error(BUILD_ENV==='production'?'Сервер временно недоступен. Попробуйте позже.':'Backend недоступен. Запустите dev-стенд.');}
   const serverEnvironment=response.headers.get('X-Money-Drops-Environment');
-  if((serverEnvironment&&serverEnvironment!==BUILD_ENV)||(BUILD_ENV==='production'&&!serverEnvironment))throw new Error('Окружение сервера не совпадает со сборкой расширения.');
+  if((serverEnvironment&&serverEnvironment!==BUILD_ENV)||(BUILD_ENV==='production'&&!serverEnvironment)){toolbarConnectionLost();throw new Error('Окружение сервера не совпадает со сборкой расширения.');}
   const data=await response.json();
-  if(!response.ok){if(response.status===401)await chrome.storage.local.remove(AUTH);throw new Error(data.error||'Ошибка dev-сервера.');}
+  if(!response.ok){if(response.status>=500)toolbarConnectionLost();if(response.status===401)await chrome.storage.local.remove(AUTH);throw new Error(data.error||'Ошибка dev-сервера.');}
+  if(path==='/v1/me'){toolbarState=data;toolbarOffline=false;void refreshToolbar();}
   return data;
 }
 async function activeSample(){
@@ -43,7 +88,7 @@ async function enrich(sample,tab){
   // MessageSender.tab may be stale by the time a queued sample is processed.
   const current=await chrome.tabs.get(tab.id),window=await chrome.windows.get(current.windowId);
   const focusedPopup=[...popupFocus.values()].some(popup=>popup.windowId===current.windowId&&Date.now()-popup.at<5000);
-  return {...sample,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
+  return {...sample,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
 }
 async function sendHeartbeat(sample, receivedAt=Date.now()){
   if(Date.now()-receivedAt>5000)return;
@@ -58,7 +103,8 @@ async function sendHeartbeat(sample, receivedAt=Date.now()){
   await chrome.storage.session.set({[key]:seq});
   // Viewing labels stay in the extension; accounting needs only playback proof.
   const {platform,contentKey,playing,visible,focused,audible,seeking,position}=sample;
-  await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,playing,visible,focused,audible,seeking,position}});
+  const accepted=await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,playing,visible,focused,audible,seeking,position}});
+  toolbarProof(state,sample,accepted);
 }
 async function command(message){
   switch(message.action){

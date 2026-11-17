@@ -13,7 +13,7 @@ const server = createServer(async (req, res) => {
     const file = resolve(root, '.' + (path === '/' ? '/popup.html' : path));
     const local = relative(root, file);
     if (local === '..' || local.startsWith('..' + sep) || local.split(sep).some(part => part.startsWith('.'))) { res.writeHead(404); return res.end(); }
-    if (!['popup.html','app.js','model.js','styles.css','client.js','runtime-config.js','background.js','content.js','manifest.json'].includes(local) && !local.startsWith('assets' + sep)) { res.writeHead(404); return res.end(); }
+    if (!['popup.html','app.js','model.js','styles.css','client.js','runtime-config.js','background.js','toolbar.js','content.js','manifest.json'].includes(local) && !local.startsWith('assets' + sep)) { res.writeHead(404); return res.end(); }
     const bytes = await readFile(file);
     res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
     res.end(req.method === 'HEAD' ? undefined : bytes);

@@ -2,6 +2,26 @@ import { API_URL, BUILD_ENV } from './runtime-config.js';
 const API=API_URL;
 const AUTH=BUILD_ENV==='production'?'money-drops-production-auth':'money-drops-dev-auth',INSTALL=BUILD_ENV==='production'?'money-drops-production-installation-id':'money-drops-installation-id',CHALLENGE=BUILD_ENV==='production'?'money-drops-production-login-challenge':'money-drops-login-challenge',ENV='money-drops-environment';
 let chain=Promise.resolve();
+const popupFocus=new Map();
+chrome.runtime.onConnect.addListener(port=>{
+  const sender=port.sender;
+  if(port.name!=='MD_POPUP_FOCUS'||sender?.id!==chrome.runtime.id||sender.tab||sender.url?.split('?')[0]!==chrome.runtime.getURL('popup.html'))return;
+  let disconnected=false,revision=0;
+  port.onDisconnect.addListener(()=>{disconnected=true;revision++;popupFocus.delete(port);});
+  port.onMessage.addListener(async message=>{
+    const current=++revision;
+    if(message?.focused!==true||!Number.isInteger(message.windowId)||message.windowId<0||typeof message.documentId!=='string'){popupFocus.delete(port);return;}
+    const documentId=sender.documentId||message.documentId;
+    try{
+      // Only Chrome's real action popup may compensate for its owner's lost focus.
+      const contexts=await chrome.runtime.getContexts({contextTypes:['POPUP'],documentIds:[documentId]});
+      if(!disconnected&&current===revision){
+        if(contexts.some(context=>context.contextType==='POPUP'&&context.documentId===documentId&&context.documentUrl===sender.url))popupFocus.set(port,{windowId:message.windowId,at:Date.now()});
+        else popupFocus.delete(port);
+      }
+    }catch{if(current===revision)popupFocus.delete(port);}
+  });
+});
 chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).catch(()=>{});
 async function installation(){let value=(await chrome.storage.local.get(INSTALL))[INSTALL];if(!value){value=crypto.randomUUID();await chrome.storage.local.set({[INSTALL]:value});}return value;}
 async function request(path,body,method){
@@ -19,7 +39,12 @@ async function activeSample(){
   if(!tab?.id||!/^https:\/\/(?:www\.)?(?:youtube\.com|twitch\.tv)\//.test(tab.url||''))return null;
   try{const sample=await chrome.tabs.sendMessage(tab.id,{type:'MD_GET_SAMPLE'});return await enrich(sample,tab);}catch{return null;}
 }
-async function enrich(sample,tab){const window=await chrome.windows.get(tab.windowId);return {...sample,visible:sample.visible&&tab.active,focused:window.focused&&window.state!=='minimized',audible:sample.audible&&!tab.mutedInfo?.muted};}
+async function enrich(sample,tab){
+  // MessageSender.tab may be stale by the time a queued sample is processed.
+  const current=await chrome.tabs.get(tab.id),window=await chrome.windows.get(current.windowId);
+  const focusedPopup=[...popupFocus.values()].some(popup=>popup.windowId===current.windowId&&Date.now()-popup.at<5000);
+  return {...sample,visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
+}
 async function sendHeartbeat(sample, receivedAt=Date.now()){
   if(Date.now()-receivedAt>5000)return;
   if(BUILD_ENV!=='production'&&(await chrome.storage.local.get(ENV))[ENV]==='demo')return;

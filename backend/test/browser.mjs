@@ -25,7 +25,7 @@ const api='http://127.0.0.1:'+server.address().port;
 const report={checks:[],screenshots:[]};
 const check=(condition,label)=>{assert.ok(condition,label);report.checks.push(label);};
 const fixtureRoot=await mkdtemp(join(tmpdir(),'money-drops-e2e-extension-'));
-let control,page,popup,ticker;
+let control,page,popup,ticker,worker;
 async function protocol(url){
   const socket=new WebSocket(url);await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});let id=0;const pending=new Map();
   socket.onmessage=({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error(JSON.stringify(m.error))):p.resolve(m.result);};
@@ -73,6 +73,40 @@ try{
   await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
   await until(async()=> (await snapshot()).balanceMicro>0,'real content-script playback heartbeats earn server money');
   check(true,'Content script → service worker → API → PostgreSQL accrual works with the popup closed');
+  // Exercise the toolbar popup while the underlying media tab keeps playing.
+  const targets=await control.send('Target.getTargets',{filter:[{}]});
+  const mediaTab=targets.targetInfos.find(t=>t.type==='tab'&&t.url===url);
+  const workerTargets=await(await fetch((process.env.MONEY_DROPS_DEBUG_URL||'http://127.0.0.1:9237')+'/json/list')).json();
+  const workerTarget=workerTargets.find(t=>t.type==='service_worker'&&t.url===`chrome-extension://${installed.id}/background.js`);
+  worker=await protocol(workerTarget.webSocketDebuggerUrl);
+  await worker.send('Runtime.evaluate',{expression:'globalThis.originalWindowGet=chrome.windows.get;'});
+  await control.send('Extensions.triggerAction',{id:installed.id,targetId:mediaTab?.targetId??page.id});
+  let nativeTarget;
+  await until(async()=>{const targets=await control.send('Target.getTargets',{filter:[{}]});nativeTarget=targets.targetInfos.find(t=>t.type==='page'&&t.url===`chrome-extension://${installed.id}/popup.html`);return !!nativeTarget;},'native popup opens');
+  popup=await connect(nativeTarget.targetId);
+  await until(()=>popup.evaluate('!!document.querySelector(".balance-card")'),'native popup authenticated');
+  // Windows can mark the owning browser window unfocused while its action popup has focus.
+  await worker.send('Runtime.evaluate',{expression:`chrome.windows.get=async(...args)=>({...await originalWindowGet(...args),focused:false});`});
+  const nativeBefore=(await snapshot()).balanceMicro;
+  await wait(6500);
+  check((await snapshot()).balanceMicro>nativeBefore,'Focused native popup preserves accrual when Chrome reports its owner window unfocused');
+  check(await popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'Native popup shows the underlying media tab as active');
+  await page.evaluate('document.querySelector("video").pause()');
+  await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".session-badge").textContent.includes("На паузе")'),'paused native popup');
+  await worker.send('Runtime.evaluate',{expression:'globalThis.originalTabGet=chrome.tabs.get;chrome.tabs.get=async(...args)=>({...await originalTabGet(...args),active:false});'});
+  await until(()=>popup.evaluate('document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'inactive condition updates while already paused');
+  check(true,'Popup refreshes tab activity even when the session remains paused');
+  await worker.send('Runtime.evaluate',{expression:'chrome.tabs.get=originalTabGet;delete globalThis.originalTabGet;'});
+  await until(()=>popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'active condition recovers while paused');
+  check(true,'Popup clears stale inactive indicators without restarting the session');
+
+  await popup.close();popup=null;
+  await worker.send('Runtime.evaluate',{expression:'chrome.windows.get=originalWindowGet;delete globalThis.originalWindowGet;'});
+  worker.close();worker=null;
+  await page.send('Page.bringToFront');
+  await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
+  await until(async()=>(await snapshot()).running,'playback resumes after closing native popup');
+
   await page.evaluate('document.querySelector("video").pause()');
   await until(async()=> !(await snapshot()).running,'pause reported');await wait(1500);
   const paused=(await snapshot()).balanceMicro;await wait(5500);
@@ -96,7 +130,7 @@ try{
   report.success=true;
 }finally{
   clearInterval(ticker);
-  if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();
+  if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();if(worker)worker.close();
   await new Promise(resolve=>server.close(resolve));await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();
   await mkdir(join(root,'.qa'),{recursive:true});await writeFile(join(root,'.qa',reportPrefix+'-report.json'),JSON.stringify(report,null,2)+'\n');
   await rm(fixtureRoot,{recursive:true,force:true});

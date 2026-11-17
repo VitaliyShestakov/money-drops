@@ -1,6 +1,30 @@
 import { API_URL, BUILD_ENV } from './runtime-config.js';
 const API=API_URL,ENV='money-drops-environment',AUTH=BUILD_ENV==='production'?'money-drops-production-auth':'money-drops-dev-auth',INSTALL=BUILD_ENV==='production'?'money-drops-production-installation-id':'money-drops-installation-id',CHALLENGE=BUILD_ENV==='production'?'money-drops-production-login-challenge':'money-drops-login-challenge';
 const extension=location.protocol==='chrome-extension:';
+if(extension&&typeof chrome!=='undefined'){
+  let port,ownerWindowId,documentId,stopped=false,reconnect;
+  const report=()=>{try{port?.postMessage({focused:document.visibilityState==='visible'&&document.hasFocus(),windowId:ownerWindowId,documentId});}catch{}};
+  async function connectPopup(){
+    if(stopped)return;
+    try{
+      if(await chrome.tabs.getCurrent())return;
+      const contexts=await chrome.runtime.getContexts({contextTypes:['POPUP']});
+      const context=contexts.find(context=>context.documentUrl===location.href);
+      if(!context)return;
+      documentId=context.documentId;
+      const window=await chrome.windows.getCurrent();
+      const connected=chrome.runtime.connect({name:'MD_POPUP_FOCUS'});
+      ownerWindowId=window.id;port=connected;
+      connected.onDisconnect.addListener(()=>{if(port===connected)port=null;if(!stopped)reconnect=setTimeout(connectPopup,500);});
+      report();
+    }catch{/* Reloading an extension invalidates the old popup's context. */}
+  }
+  addEventListener('focus',report);addEventListener('blur',report);
+  document.addEventListener('visibilitychange',report);
+  const timer=setInterval(report,2000);
+  addEventListener('pagehide',()=>{stopped=true;clearTimeout(reconnect);clearInterval(timer);port?.disconnect();},{once:true});
+  connectPopup();
+}
 export async function environment(){
   if(BUILD_ENV==='production')return 'production';
   if(new URL(location.href).searchParams.has('mode'))return new URL(location.href).searchParams.get('mode')==='dev'?'development':'demo';

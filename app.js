@@ -282,7 +282,8 @@ async function refreshRemote() {
       }
     }
     const next = await remote('state');
-    const important = state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
+    const mediaChanged = ['playing','visible','focused','audible'].some(key => state.media?.[key] !== next.media?.[key]);
+    const important = mediaChanged || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);
     if (important) render();
   } catch (error) {

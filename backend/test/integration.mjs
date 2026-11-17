@@ -77,6 +77,33 @@ test('PostgreSQL + HTTP: pairing, server-only accrual, replay, budget, plans and
       assert.equal((await request('/v1/sessions/start',{},other.token)).status,200);
       await service.stop(await service.auth(other.token));
     });
+    await t.test('bonus channels are admin-controlled, multiply Boost, and preserve previously weighted time',async()=>{
+      const bonus={channel:'https://www.twitch.tv/Stariy_Bog',displayName:'Тестовый канал',multiplier:1.5,enabled:true};
+      assert.equal((await request('/v1/channels')).body.channels.length,0);
+      assert.equal((await request('/v1/admin/channel',bonus,token)).status,401);
+      assert.equal((await request('/v1/admin/channel',{...bonus,multiplier:100},config.adminToken)).status,400);
+      const created=await request('/v1/admin/channel',bonus,config.adminToken);assert.equal(created.status,200);assert.equal(created.body.channel,'stariy_bog');
+      const listed=(await request('/v1/channels')).body.channels;assert.equal(listed.length,1);assert.equal(listed[0].multiplier,1.5);assert.equal(listed[0].url,'https://www.twitch.tv/stariy_bog');
+      const viewer=await service.devLogin(randomUUID(),'10004'),viewerAuth=await service.auth(viewer.token);
+      const id=(await service.start(viewerAuth)).id;let sequence=0;
+      const proof={platform:'Twitch',contentKey:'/stariy_bog',position:0,playing:true,visible:true,focused:true,audible:true,seeking:false};
+      const send=()=>service.heartbeat(viewerAuth,{id,seq:++sequence,sample:{...proof}});
+      await send();now+=3600;proof.position+=3.6;await send();
+      const free=await service.snapshot(viewerAuth);assert.equal(free.balanceMicro,45);assert.equal(free.serverRateMicro,45000);assert.equal(free.channelMultiplier,1.5);assert.equal(free.rewardMultiplier,1.5);
+      await service.grantPlan(viewer.userId,'boost');await send();now+=3600;proof.position+=3.6;await send();
+      const boosted=await service.snapshot(viewerAuth);assert.equal(boosted.balanceMicro,135);assert.equal(boosted.serverBaseRateMicro,30000);assert.equal(boosted.serverRateMicro,90000);assert.equal(boosted.rewardMultiplier,3);
+      now+=500;proof.position+=0.5;await db.query('UPDATE reward_clock SET last_at=$1 WHERE id=1',[now]);await send();
+      const before=Number((await db.query('SELECT balance_micro FROM users WHERE id=$1',[viewer.userId])).rows[0].balance_micro);
+      await service.saveChannel({...bonus,enabled:false});
+      assert.equal((await request('/v1/channels')).body.channels.length,0);assert.equal((await request('/v1/admin/overview',undefined,config.adminToken)).body.channels[0].enabled,false);
+      now+=1000;const after=await service.snapshot(viewerAuth);assert.equal(after.balanceMicro-before,12,'pending time keeps the old combined x3 weight');assert.equal(after.channelMultiplier,1);assert.equal(after.serverRateMicro,60000);
+      await send();now+=3600;proof.position+=3.6;await send();assert.equal((await service.snapshot(viewerAuth)).balanceMicro-after.balanceMicro,60);
+      proof.contentKey='/ordinary_channel';await send();now+=3600;proof.position+=3.6;await send();assert.equal((await service.snapshot(viewerAuth)).channelMultiplier,1);
+      await service.saveChannel(bonus);await service.grantPlan(viewer.userId,'free');proof.contentKey='/stariy_bog';await send();
+      now+=1;proof.position+=0.001;await send();assert.equal((await db.query('SELECT weight_remainder FROM watch_sessions WHERE id=$1',[id])).rows[0].weight_remainder,500);
+      now+=1;proof.position+=0.001;await send();const fractional=(await db.query('SELECT pending_weighted_ms,weight_remainder FROM watch_sessions WHERE id=$1',[id])).rows[0];assert.equal(Number(fractional.pending_weighted_ms),3);assert.equal(fractional.weight_remainder,0);
+      await service.stop(viewerAuth);await service.saveChannel({...bonus,enabled:false});
+    });
     await t.test('only an admin grants Boost and pre-upgrade money stays intact',async()=>{
       assert.equal((await request('/v1/admin/plan',{userId,plan:'boost'},token)).status,401);
       session=(await request('/v1/sessions/start',{},token)).body.id;seq=0;

@@ -6,10 +6,10 @@ const source=(await readFile(new URL('../background.js',import.meta.url),'utf8')
 const event=()=>({listeners:[],addListener(fn){this.listeners.push(fn);},async emit(value){await Promise.all(this.listeners.map(fn=>fn(value)));}});
 function fixture(){
   let now=1000;
-  const tab={id:1,windowId:10,active:true,mutedInfo:{muted:false}},window={id:10,focused:false,state:'normal'};
+  const tab={id:1,windowId:10,url:'https://www.twitch.tv/test_channel',active:true,mutedInfo:{muted:false}},window={id:10,focused:false,state:'normal'};
   const contexts=[{documentId:'popup-document',contextType:'POPUP',windowId:-1,documentUrl:'chrome-extension://extension/popup.html'}];
   const onConnect=event(),chrome={runtime:{id:'extension',getURL:path=>'chrome-extension://extension/'+path,onConnect,onMessage:event(),getContexts:async({documentIds})=>contexts.filter(context=>documentIds.includes(context.documentId))},storage:{local:{setAccessLevel:async()=>{}}},tabs:{get:async()=>({...tab})},windows:{get:async()=>({...window})}};
-  const context=vm.createContext({chrome,Date:{now:()=>now}});vm.runInContext(source,context);
+  const context=vm.createContext({chrome,URL,Date:{now:()=>now}});vm.runInContext(source,context);
   const sample={visible:true,audible:true,playing:true};
   const enrich=async()=>{context.testSample=sample;context.testTab={id:1,windowId:99,active:false,mutedInfo:{muted:true}};return vm.runInContext('enrich(testSample,testTab)',context);};
   const connect=async(documentId='popup-document')=>{
@@ -43,4 +43,14 @@ test('an extension page opened as a regular tab cannot claim native popup focus'
 test('Chrome popup ports without sender.documentId use their verified active popup document',async()=>{
   const f=fixture(),port=await f.connect();delete port.sender.documentId;
   await port.onMessage.emit({focused:true,windowId:10,documentId:'popup-document'});assert.equal((await f.enrich()).focused,true);
+});
+
+test('accounting identifies the channel from Chrome tab URL rather than page-provided labels',async()=>{
+  const f=fixture();assert.equal((await f.enrich()).contentKey,'/test_channel');
+  f.tab.url='https://www.twitch.tv/Another_Channel';assert.equal((await f.enrich()).contentKey,'/Another_Channel');
+  f.tab.url='https://www.youtube.com/watch?v=video-id';const sample=await f.enrich();assert.equal(sample.platform,'YouTube');assert.equal(sample.contentKey,'video-id');
+});
+
+test('a tab navigating away from a supported site cannot keep its old playback proof eligible',async()=>{
+  const f=fixture();f.tab.url='https://example.org/test_channel';assert.equal((await f.enrich()).playing,false);
 });

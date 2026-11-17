@@ -42,6 +42,7 @@ export function createApi(service, telegram) {
         return respond(200,{ok:true,environment:service.config.environment,money:'test_only',telegram:telegram.status});
       }
       if(path==='/v1/config'&&req.method==='GET')return respond(200,{environment:service.config.environment,money:'test_only',botUsername:service.config.botUsername,channelUrl:service.config.channelUrl,telegram:telegram.status,minWithdrawalMicro:10_000_000});
+      if(path==='/v1/channels'&&req.method==='GET')return respond(200,await service.channels());
       if(path==='/v1/auth/start'&&req.method==='POST'){
         if(telegram.status!=='ready')fail(503,'Вход через Telegram временно недоступен. Попробуйте позже.');
         const body=await jsonBody(req);return respond(201,await service.createChallenge(body.installationId));
@@ -58,8 +59,10 @@ export function createApi(service, telegram) {
           const users=(await service.db.query('SELECT id,display_name,plan,plan_until,balance_micro,reserved_micro,created_at FROM users ORDER BY created_at DESC LIMIT 200')).rows;
           const withdrawals=(await service.db.query('SELECT id,user_id,amount_micro,status,created_at FROM withdrawals ORDER BY created_at DESC LIMIT 100')).rows;
           const periods=(await service.db.query('SELECT * FROM reward_periods ORDER BY starts_at DESC LIMIT 6')).rows;
-          return respond(200,{users,withdrawals,periods,telegram:telegram.status,environment:service.config.environment,money:'test_only'});
+          const channelData=await service.channels(true);
+          return respond(200,{users,withdrawals,periods,channels:channelData.channels,telegram:telegram.status,environment:service.config.environment,money:'test_only'});
         }
+        if(path==='/v1/admin/channel'&&req.method==='POST')return respond(200,await service.saveChannel(await jsonBody(req)));
         if(path==='/v1/admin/plan'&&req.method==='POST'){const b=await jsonBody(req);await service.grantPlan(b.userId,b.plan);return respond(200,{ok:true});}
         if(path==='/v1/admin/withdrawal'&&req.method==='POST'){const b=await jsonBody(req);await service.resolveWithdrawal(b.id,b.status);return respond(200,{ok:true,money:'test_only'});}
         fail(404,'Маршрут не найден.');

@@ -43,6 +43,7 @@ export async function remote(action,extra={}){
   if(extension){const result=await chrome.runtime.sendMessage({type:'MD_COMMAND',action,...extra});if(!result?.ok)throw new Error(result?.error||'Перезагрузите расширение в chrome://extensions.');return result.value;}
   switch(action){
     case 'config':return request('/v1/config');
+    case 'channels':return request('/v1/channels');
     case 'state':return request('/v1/me');
     case 'pending':return !!sessionStorage.getItem(CHALLENGE);
     case 'login':{

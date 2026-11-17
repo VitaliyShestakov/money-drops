@@ -12,6 +12,10 @@ const backendMode = await environment() !== 'demo';
 let serverConfig = {}, refreshing = false, refreshPending = false;
 let state, screen = 'home', writeQueue = Promise.resolve(), notificationTimer;
 let counterTimer;
+let channelData = null, channelLoading = false, channelError = '';
+const factor = value => Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+const baseRate = () => backendMode ? (state.serverBaseRateMicro ?? 0) : rateMicro(state) / planInfo(state).multiplier;
+const combinedMultiplier = () => backendMode ? (state.rewardMultiplier ?? planInfo(state).multiplier) : planInfo(state).multiplier;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const money = value => (value / MICRO).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const rateMoney = value => (value / MICRO).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
@@ -85,16 +89,16 @@ async function dispatch(action) {
   document.querySelector('#notifications').classList.remove('visible');
   render(); await save();
 }
-function go(next) { screen = next; render(); document.querySelector('main')?.scrollTo(0, 0); }
+function go(next) { screen = next; render(); document.querySelector('main')?.scrollTo(0, 0); if (next === 'channels') void loadChannels(); }
 function environmentBadge() {
   return productionBuild ? '<span class="demo-label"><span></span>Prod</span>' : `<button class="demo-label" data-action="environment" title="Переключить окружение" aria-label="Переключить окружение"><span></span>${backendMode ? 'Dev' : 'Демо'}</button>`;
 }
 function header() {
-  const titles = { wallet: 'Кошелёк', history: 'История', premium: 'Подписки', settings: 'Настройки' };
+  const titles = { wallet: 'Кошелёк', history: 'История', premium: 'Подписки', settings: 'Настройки', channels: 'Бонусные каналы' };
   return `<header class="app-header">${screen === 'home' ? `<div class="brand">${logo}<span>money<span class="brand-light">drops</span></span></div>` : `<div class="page-heading"><button class="icon-button" data-screen="home" aria-label="На главную">${icon('back')}</button><h1>${titles[screen]}</h1></div>`}<div class="header-actions">${environmentBadge()}${screen !== 'settings' ? `<button class="icon-button" data-screen="settings" aria-label="Настройки">${icon('settings')}</button>` : ''}</div></header>`;
 }
 function nav() {
-  return `<nav class="bottom-nav" aria-label="Основная навигация">${[['home', 'Главная'], ['wallet', 'Кошелёк'], ['history', 'История']].map(([key, title]) => `<button data-screen="${key}" ${screen === key ? 'aria-current="page"' : ''}>${icon(key)}<span>${title}</span>${screen === key ? '<i></i>' : ''}</button>`).join('')}</nav>`;
+  return `<nav class="bottom-nav" aria-label="Основная навигация">${[['home', 'Главная'], ['channels', 'Каналы'], ['wallet', 'Кошелёк'], ['history', 'История']].map(([key, title]) => `<button data-screen="${key}" ${screen === key ? 'aria-current="page"' : ''}>${icon(key === 'channels' ? 'twitch' : key)}<span>${title}</span>${screen === key ? '<i></i>' : ''}</button>`).join('')}</nav>`;
 }
 function balance(cls = '') { return `<span class="balance-value ${cls}">${money(state.balanceMicro)}</span><span class="currency">₽</span>`; }
 function home() {
@@ -129,7 +133,7 @@ function home() {
   return `<section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true"><div class="status-summary"><span class="status-symbol">${icon(status.icon)}</span><strong class="status-title">${status.title}</strong><p class="session-caption status-reason">${status.reason}</p></div>${conditions}</section><section class="balance-card"><div class="balance-top"><span>${backendMode ? 'Тестовый баланс' : 'Ваш баланс'}</span><button class="plain-button" data-screen="wallet">Вывести ${icon('arrow')}</button></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> ₽ <span>сегодня</span></span><span class="wallet-caption">Доступно к выводу</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
   <div class="section-heading"><h2>Ваша сессия</h2></div>
   <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon ${currentPlatform === 'YouTube' ? 'is-youtube' : ''}">${icon(currentPlatform === 'YouTube' ? 'youtube' : 'twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
-  <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ ${rateMoney(rateMicro(state))} <small>₽/час</small>${planInfo(state).multiplier === 2 ? '<span class="rate-multiplier">×2</span>' : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>₽</small></strong></div></div>
+  <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ <span class="current-rate-value">${rateMoney(rateMicro(state))}</span> <small>₽/час</small>${combinedMultiplier() > 1 ? `<span class="rate-multiplier" title="Подписка ×${factor(planInfo(state).multiplier)} · канал ×${factor(state.channelMultiplier ?? 1)}">×${factor(combinedMultiplier())}</span>` : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>₽</small></strong></div></div>
   <button class="primary-button session-button ${active ? 'running-button' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${blocked ? 'disabled' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionStarted ? 'Остановить' : 'Начать заработок'}${active ? '<span class="equalizer"><i></i><i></i><i></i></span>' : ''}</button>
   </section>
   <button class="upgrade-card" data-screen="premium"><span class="upgrade-symbol">${icon('bolt')}</span><span><strong>${planInfo(state).name === 'Буст' ? 'Буст подключён · ставка ×2' : isAuto(state) ? 'Автозапуск есть. Добавим Буст?' : 'Автозапуск или больше бонусов?'}</strong><span>${planInfo(state).name === 'Буст' ? 'Повышенная ставка и автозапуск сессий' : 'Авто · 99 ₽ / Буст ×2 · 299 ₽ за 30 дней'}</span></span>${icon('chevron')}</button>`;
@@ -147,7 +151,7 @@ function history() {
 }
 function premium() {
   const current = planInfo(state);
-  const baseRate = rateMicro(state) / current.multiplier;
+  const standardRate = baseRate();
   return `<section class="plans-intro"><span class="eyebrow">MONEY DROPS · ПОДПИСКИ</span><h2>Выберите свой <span>режим.</span></h2><p>Выберите свой режим просмотра.</p></section>
   <div class="subscription-plans">${['auto', 'boost'].map(key => {
     const plan = PLANS[key];
@@ -155,18 +159,40 @@ function premium() {
     const included = key === 'auto' && current === PLANS.boost;
     return `<section class="subscription-plan ${key === 'boost' ? 'boost-plan' : ''}" data-tier="${key}">
       <div class="plan-heading"><span class="plan-symbol">${icon('bolt')}</span><div><h3>${plan.name}</h3><span>${key === 'boost' ? 'Автозапуск + повышенная ставка' : 'Сессии запускаются сами'}</span></div><span class="plan-badge">${selected ? 'Активен' : key === 'boost' ? 'Ставка ×2' : 'Базовая ставка'}</span></div>
-      <div class="plan-benefits"><span>${icon('check')}Автозапуск и возобновление</span><span>${icon('check')}${key === 'boost' ? `Повышение ×2 · сейчас ${rateMoney(baseRate*2)} ₽/час` : `Базовая ставка · ${rateMoney(baseRate)} ₽/час`}</span></div>
+      <div class="plan-benefits"><span>${icon('check')}Автозапуск и возобновление</span><span>${icon('check')}${key === 'boost' ? `Повышение ×2 · сейчас ${rateMoney(standardRate*2)} ₽/час` : `Базовая ставка · ${rateMoney(standardRate)} ₽/час`}</span></div>
       <div class="plan-bottom"><div class="plan-price"><strong>${plan.price} <small>₽</small></strong><span>/ 30 дней</span></div><button class="${key === 'boost' ? 'primary-button' : 'secondary-button'} plan-select" data-action="subscribe" data-plan="${key}" ${selected || included ? 'disabled' : ''}>${selected ? 'Подключено' : included ? 'Включён в Буст' : 'Выбрать'}${selected || included ? icon('check') : icon('arrow')}</button></div>
     </section>`;
   }).join('')}</div>
-  <p class="plans-disclaimer">Без автопродления. Ставка зависит от общего фонда; окупаемость подписки не гарантируется.</p><p class="demo-footnote">${backendMode ? 'Оплата пока не подключена.' : 'Демо-подключение без оплаты и списаний.'}</p>`;
+  <p class="plans-disclaimer">Бонус канала умножается на подписку: канал ×1,5 и Буст ×2 дают ×3. Без автопродления. Ставка зависит от общего фонда; окупаемость подписки не гарантируется.</p><p class="demo-footnote">${backendMode ? 'Оплата пока не подключена.' : 'Демо-подключение без оплаты и списаний.'}</p>`;
+}
+function channels() {
+  const rows = channelData?.channels || [];
+  const content = channelLoading && !channelData ? '<div class="empty-state" role="status"><h2>Загружаем каналы…</h2></div>' : rows.length ? `<div class="bonus-channel-list">${rows.map(channel => `<a class="bonus-channel-card" href="${escape(channel.url)}" target="_blank" rel="noopener noreferrer"><span class="platform-icon">${icon('twitch')}</span><div class="bonus-channel-details"><strong>${escape(channel.displayName)}</strong><span>Twitch · ${escape(channel.channel)}</span><span class="bonus-channel-rate" data-multiplier="${channel.multiplier}">≈ ${rateMoney(channelRate(channel.multiplier))} ₽/час</span></div><span class="bonus-channel-factor">×${factor(channel.multiplier)}</span>${icon('arrow')}</a>`).join('')}</div>` : `<div class="empty-state">${icon('twitch')}<h2>${channelError ? 'Не удалось загрузить' : 'Скоро здесь будут каналы'}</h2><p>${channelError ? 'Проверьте соединение и обновите список.' : backendMode ? 'Каналы с повышенной ставкой появятся здесь.' : 'Список загружается с сервера в Dev-режиме.'}</p></div>`;
+  return `<section class="channels-intro"><span class="eyebrow">СМОТРИТЕ С БОНУСОМ</span><h2>Знакомые стримы.<br><span>Ставка выше.</span></h2><p>У этих Twitch-каналов действует дополнительный коэффициент к ставке просмотра.</p></section><div class="section-heading"><h2>Каналы с повышенной ставкой</h2><button class="icon-button" data-action="reload-channels" aria-label="Обновить список каналов" ${channelLoading ? 'disabled' : ''}>${icon('refresh')}</button></div>${channelError && rows.length ? '<p class="field-error" role="alert">Не удалось обновить список. Показаны последние данные.</p>' : ''}${content}<div class="notice subdued-notice">${icon('bolt')}<p>${planInfo(state).multiplier === 2 ? 'У вас Буст ×2. Ставки в списке уже учитывают подписку.' : 'Канал ×1,5 и Буст ×2 дают итог ×3.'}</p></div><p class="plans-disclaimer">Ставки приблизительные и зависят от общего фонда и нагрузки. Повышение действует при активном просмотре выбранного канала.</p>`;
+}
+function channelRate(multiplier) {
+  return Math.floor((state.serverBaseRateMicro ?? channelData?.baseRateMicro ?? baseRate()) * planInfo(state).multiplier * Math.round(multiplier * 1000) / 1000);
+}
+async function loadChannels() {
+  if (channelLoading) return;
+  if (!backendMode) { channelData = { channels: [] }; if (screen === 'channels') render(); return; }
+  channelLoading = true; channelError = '';
+  if (screen === 'channels') render();
+  try { channelData = await remote('channels'); }
+  catch (error) { channelError = error.message; }
+  finally { channelLoading = false; if (screen === 'channels' && state.auth === 'ready') render(); }
+}
+function paintRates() {
+  const node = document.querySelector('.current-rate-value');
+  if (node) node.textContent = rateMoney(rateMicro(state));
+  document.querySelectorAll('.bonus-channel-rate').forEach(node => { node.textContent = `≈ ${rateMoney(channelRate(Number(node.dataset.multiplier)))} ₽/час`; });
 }
 function settings() {
   return `<div class="profile-card"><span class="avatar">MD<span></span></span><div><strong>${escape(state.profile?.name || 'Демо-пользователь')}</strong><span>Аккаунт Telegram · подключён</span></div><span class="small-badge">${planInfo(state).name}</span></div><section class="panel settings-panel"><div class="setting-row"><div><strong>Автозапуск сессий</strong><span>${isAuto(state) ? 'При подходящих условиях просмотра' : 'Доступен в «Авто» и «Бусте»'}</span></div><button class="toggle" role="switch" aria-label="Автозапуск сессий" aria-checked="${isAuto(state) && state.autoStart}" data-action="toggle-auto" ${!isAuto(state) ? 'disabled' : ''}><span></span></button></div>${!isAuto(state) ? `<button class="setting-link" data-screen="premium">Выбрать «Авто» или «Буст» ${icon('chevron')}</button>` : `<p class="field-hint">«${planInfo(state).name}» до ${new Date(state.planUntil).toLocaleDateString('ru-RU')}.</p>`}</section>${backendMode ? `<div class="section-heading"><h2>${productionBuild ? 'Аккаунт' : 'Dev-стенд'}</h2><span class="small-badge">Тестовые ₽</span></div><p class="settings-description">Вход, баланс и тариф хранятся на сервере. Просмотр определяется на страницах Twitch и YouTube.</p>${productionBuild ? '' : '<button class="secondary-button" data-action="dev-admin">Открыть dev-админку</button>'}<button class="secondary-button reset-button" data-action="reset-confirm">Выйти из аккаунта</button>` : `<div class="section-heading"><h2>Демонстрационные сценарии</h2><span class="small-badge">Демо</span></div><p class="settings-description">Переключайте условия и проверяйте поведение интерфейса. Реальные вкладки не отслеживаются.</p><label class="field-label" for="scenario">Состояние просмотра</label><div class="select-wrap"><select id="scenario">${Object.entries(SCENARIOS).map(([key, value]) => `<option value="${key}" ${state.scenario === key ? 'selected' : ''}>${key === 'twitch' ? 'Twitch · трансляция идёт' : key === 'youtube' ? 'YouTube · видео идёт' : value.title}</option>`).join('')}</select>${icon('chevron')}</div><button class="secondary-button reset-button" data-action="reset-confirm">${icon('refresh')}Сбросить демоданные</button>`}
 ${productionBuild ? '' : `<label class="field-label environment-label" for="environment">Окружение</label><select id="environment"><option value="demo" ${!backendMode?'selected':''}>Визуальная демка</option><option value="development" ${backendMode?'selected':''}>Dev-стенд · ${escape(new URL(API_URL).host)}</option></select>`}<div class="settings-footer">${logo}<div><strong>Money Drops</strong><span>${productionBuild ? 'Версия 0.2.0 · Prod' : backendMode ? 'Версия 0.2.0 · Dev-стенд' : 'Версия 0.2.0 · Демо'}</span></div></div>`;
 }
 function render() {
-  app.innerHTML = state.auth !== 'ready' ? welcome() : `${header()}<main class="app-content screen-${screen}${backendMode ? ' remote-screen' : ''}" tabindex="-1">${({ home, wallet, history, premium, settings })[screen]()}</main>${nav()}`;
+  app.innerHTML = state.auth !== 'ready' ? welcome() : `${header()}<main class="app-content screen-${screen}${backendMode ? ' remote-screen' : ''}" tabindex="-1">${({ home, wallet, history, premium, settings, channels })[screen]()}</main>${nav()}`;
   clearTimeout(counterTimer);
   paintSessionCounter(false);
   scheduleCounterTick();
@@ -256,6 +282,7 @@ app.addEventListener('click', async event => {
   switch (action) {
     case 'environment': await setEnvironment(backendMode ? 'demo' : 'development'); break;
     case 'dev-admin': await remote('admin'); break;
+    case 'reload-channels': await loadChannels(); break;
     case 'login': case 'join': case 'start': case 'stop': await dispatch({ type: action }); break;
     case 'verify': if (!backendMode && !state.channelSubscribed) notify('Сначала нажмите «Подписаться на канал».'); else await dispatch({ type: 'verify' }); break;
     case 'reset-login': await dispatch({ type: 'reset' }); break;
@@ -269,7 +296,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'toggle-auto': await dispatch({ type: 'autostart', value: !state.autoStart }); break;
-    case 'rate-info': showModal('Почему ставка меняется?', `<p>Общий фонд распределяется между активными зрителями. Чем больше засчитываемых просмотров, тем меньше ставка.</p><p>Сейчас показан пример: <strong>${rateMoney(rateMicro(state))} ₽/час</strong>.${planInfo(state).multiplier === 2 ? ` В «Бусте» применяется повышение ×2 к базовым ${rateMoney(rateMicro(state)/2)} ₽/час.` : ' В «Бусте» за 299 ₽ доступна ставка ×2.'} ${backendMode ? 'Ставку и баланс подтверждает сервер. Начисления пока тестовые.' : 'Начисления имитируются.'}</p>`, '<button class="primary-button" data-modal="close">Понятно</button>'); break;
+    case 'rate-info': showModal('Почему ставка меняется?', `<p>Общий фонд распределяется между активными зрителями. Чем больше засчитываемых просмотров, тем меньше базовая ставка.</p><p>База ${rateMoney(baseRate())} ₽/час × подписка ${factor(planInfo(state).multiplier)} × канал ${factor(state.channelMultiplier ?? 1)} = <strong>≈ ${rateMoney(rateMicro(state))} ₽/час</strong>.</p><p>Каналы с повышенной ставкой доступны в разделе «Каналы». ${backendMode ? 'Ставку и баланс подтверждает сервер. Начисления пока тестовые.' : 'Начисления имитируются.'}</p>`, '<button class="primary-button" data-modal="close">Понятно</button>'); break;
     case 'withdraw': {
       const input = document.querySelector('#wallet-number');
       const walletNumber = input.value.replace(/\s/g, '');
@@ -324,10 +351,10 @@ async function refreshRemote() {
     }
     const next = await remote('state');
     const mediaChanged = ['playing','visible','focused','audible','seeking','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
-    const important = mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
+    const important = state.channelMultiplier !== next.channelMultiplier || state.bonusChannel?.channel !== next.bonusChannel?.channel || mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);
     if (important) render();
-    else if (!state.running) paintSessionCounter(false);
+    else { paintRates(); if (!state.running) paintSessionCounter(false); }
   } catch (error) {
     if (state.auth === 'ready') { state.running = false; state.serverError = error.message; render(); }
   } finally { refreshing = false; if (refreshPending) { refreshPending = false; void refreshRemote(); } }

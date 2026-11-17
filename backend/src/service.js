@@ -18,6 +18,28 @@ export function eligibleSample(sample) {
   if (!sample || !['Twitch','YouTube'].includes(sample.platform) || typeof sample.contentKey !== 'string' || sample.contentKey.length > 200) return false;
   return sample.playing === true && sample.visible === true && sample.focused === true && sample.audible === true && sample.seeking === false && Number.isFinite(sample.position) && sample.position >= 0;
 }
+const reservedChannels=new Set(['directory','videos','settings','downloads','subscriptions','inventory','search','wallet']);
+export function twitchChannel(value) {
+  const match=/^\/([a-z0-9_]{3,25})\/?$/i.exec(value||'');
+  const channel=match?.[1].toLowerCase()||'';
+  return reservedChannels.has(channel)?'':channel;
+}
+export function bonusChannelInput(input) {
+  let channel=typeof input.channel==='string'?input.channel.trim():'';
+  if(channel.includes('://')){
+    let url;try{url=new URL(channel);}catch{fail(400,'Укажите Twitch-канал или ссылку на него.');}
+    if(url.protocol!=='https:'||!['www.twitch.tv','twitch.tv'].includes(url.hostname)||url.username||url.password||url.port)fail(400,'Нужна ссылка на Twitch-канал.');
+    channel=twitchChannel(url.pathname);
+  }else channel=twitchChannel('/'+channel);
+  if(!channel)fail(400,'Некорректное имя Twitch-канала.');
+  const name=typeof input.displayName==='string'?input.displayName.trim():channel;
+  if(!name||name.length>80||/[\u0000-\u001f]/.test(name))fail(400,'Название канала: от 1 до 80 символов.');
+  const multiplier=input.multiplier,milli=Math.round(multiplier*1000);
+  if(!Number.isFinite(multiplier)||milli<1010||milli>5000||milli%10!==0||Math.abs(multiplier*1000-milli)>1e-6)fail(400,'Коэффициент: от 1,01 до 5 с шагом 0,01.');
+  if(typeof input.enabled!=='boolean')fail(400,'Укажите, включён ли повышенный тариф.');
+  return {channel,name,milli,enabled:input.enabled};
+}
+const bonusView=row=>row?{channel:row.channel,displayName:row.display_name,multiplier:Number(row.multiplier_milli)/1000,enabled:row.enabled,platform:'Twitch',url:'https://www.twitch.tv/'+row.channel}:null;
 function monthAt(now) {
   const date = new Date(now), year = date.getUTCFullYear(), month = date.getUTCMonth();
   return { id: `${year}-${String(month+1).padStart(2,'0')}`, start: Date.UTC(year, month, 1), end: Date.UTC(year, month+1, 1) };
@@ -113,6 +135,28 @@ export class Service {
     if (!uuid(installationId) || !/^\d{1,15}$/.test(String(telegramId))) fail(400,'Некорректный dev-пользователь.');
     return this.db.transaction(c=>this.issue(c,telegramId,'Dev tester',installationId));
   }
+  async bonusChannel(c,channel) {
+    if(!channel)return null;
+    return (await c.query('SELECT * FROM bonus_channels WHERE channel=$1 AND enabled',[channel])).rows[0]||null;
+  }
+  async channels(includeDisabled=false) {
+    const channels=(await this.db.query('SELECT * FROM bonus_channels'+(includeDisabled?'':' WHERE enabled')+' ORDER BY multiplier_milli DESC,lower(display_name),channel')).rows;
+    const clock=(await this.db.query('SELECT rate_micro FROM reward_clock WHERE id=1')).rows[0];
+    return {channels:channels.map(bonusView),baseRateMicro:clock?numeric(clock.rate_micro):this.config.baseRateMicro,money:'test_only'};
+  }
+  async saveChannel(input) {
+    const value=bonusChannelInput(input);
+    return this.db.transaction(async c=>{
+      const now=this.now();await this.settle(c,now);
+      const previous=(await c.query('SELECT multiplier_milli,enabled FROM bonus_channels WHERE channel=$1',[value.channel])).rows[0];
+      const previousWeight=previous?.enabled?previous.multiplier_milli:1000,newWeight=value.enabled?value.milli:1000;
+      const row=(await c.query(`INSERT INTO bonus_channels(channel,display_name,multiplier_milli,enabled,updated_at) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(channel) DO UPDATE SET display_name=EXCLUDED.display_name,multiplier_milli=EXCLUDED.multiplier_milli,enabled=EXCLUDED.enabled,updated_at=EXCLUDED.updated_at RETURNING *`,[value.channel,value.name,value.milli,value.enabled,now])).rows[0];
+      // Preserve captured weighted time; the next interval starts with the new coefficient.
+      if(previousWeight!==newWeight)await c.query("UPDATE watch_sessions SET last_position=NULL,last_heartbeat=$2,eligible=false,reason='waiting' WHERE active AND platform='Twitch' AND channel_key=$1",[value.channel,now]);
+      return bonusView(row);
+    });
+  }
   async snapshot(auth) {
     return this.db.transaction(async c => {
       const now = this.now(), rate = await this.settle(c,now);
@@ -124,13 +168,15 @@ export class Service {
       const today = numeric((await c.query("SELECT COALESCE(SUM(amount_micro),0) n FROM ledger WHERE user_id=$1 AND type='earning' AND created_at >=$2",[auth.user_id,todayStart])).rows[0].n);
       const totalEarned = numeric((await c.query("SELECT COALESCE(SUM(amount_micro),0) n FROM ledger WHERE user_id=$1 AND type='earning'",[auth.user_id])).rows[0].n);
       const plan = planFor(user,now), own = session?.installation_id===auth.installation_id;
+      const bonus=await this.bonusChannel(c,session?.channel_key),channelMultiplier=bonus?Number(bonus.multiplier_milli)/1000:1;
       return {
         version:1,auth:'ready',channelSubscribed:true,profile:{name:user.display_name},plan:plan===PLANS.free?'free':user.plan,planUntil:numeric(user.plan_until),autoStart:user.auto_start,
         balanceMicro:numeric(user.balance_micro),reservedMicro:numeric(user.reserved_micro),todayMicro:today,totalEarnedMicro:totalEarned,
         sessionId:session?.id||null,lastSeq:session?.last_seq||0,running:!!(own&&session.active&&session.eligible&&session.reason==='playing'&&now-numeric(session.last_heartbeat)<=this.config.sessionTtlMs),
         armed:!!(own&&session.active),otherInstallation:!!(session?.active&&!own),reason:session?.reason||'waiting',
         elapsedMs:numeric(session?.elapsed_ms),sessionEarnedMicro:numeric(session?.earned_micro),carry:0,
-        serverRateMicro:rate*plan.multiplier,settledAt:now,projectionUntil:now,
+        serverBaseRateMicro:rate,planMultiplier:plan.multiplier,channelMultiplier,rewardMultiplier:plan.multiplier*channelMultiplier,bonusChannel:bonusView(bonus),
+        serverRateMicro:Math.floor(rate*plan.multiplier*(bonus?Number(bonus.multiplier_milli):1000)/1000),settledAt:now,projectionUntil:now,
         scenario:session?.platform==='YouTube'?'youtube':'twitch',
         history:history.map(r=>({id:r.id,type:r.type,platform:r.platform,amountMicro:numeric(r.amount_micro),at:numeric(r.created_at),status:withdrawals.find(w=>w.id===r.id)?.status})),
         withdrawals:withdrawals.map(w=>({id:w.id,amountMicro:numeric(w.amount_micro),wallet:'•••• '+w.wallet.slice(-4),at:numeric(w.created_at),status:w.status}))
@@ -168,10 +214,13 @@ export class Service {
       const progress=valid && row.last_position!==null && sample.contentKey===row.content_key && sample.position>row.last_position && sample.position-row.last_position<=elapsed/1000*3+2;
       const continuous=valid && row.eligible && elapsed>0 && elapsed<=this.config.sessionTtlMs && progress;
       const user=(await c.query('SELECT plan,plan_until FROM users WHERE id=$1',[auth.user_id])).rows[0];
-      const multiplier=planFor(user,now).multiplier;
+      const channel=sample?.platform==='Twitch'?twitchChannel(sample.contentKey):'';
+      const bonus=await this.bonusChannel(c,channel);
+      const weighted=(continuous?elapsed*planFor(user,now).multiplier*(bonus?Number(bonus.multiplier_milli):1000):0)+numeric(row.weight_remainder);
+      const weightedMs=Math.floor(weighted/1000),remainder=weighted%1000;
       const reason=!sample?.playing?'paused':!sample?.visible?'hidden':!sample?.focused?'hidden':!sample?.audible?'muted':!progress?'waiting':'playing';
-      await c.query(`UPDATE watch_sessions SET last_seq=$2,last_heartbeat=$3,last_position=$4,content_key=$5,platform=$6,eligible=$7,reason=$8,pending_ms=pending_ms+$9,pending_weighted_ms=pending_weighted_ms+$10 WHERE id=$1`,
-        [row.id,input.seq,now,valid?sample.position:null,valid?sample.contentKey:'',valid?sample.platform:row.platform,valid,reason,continuous?elapsed:0,continuous?elapsed*multiplier:0]);
+      await c.query(`UPDATE watch_sessions SET last_seq=$2,last_heartbeat=$3,last_position=$4,content_key=$5,platform=$6,eligible=$7,reason=$8,pending_ms=pending_ms+$9,pending_weighted_ms=pending_weighted_ms+$10,weight_remainder=$11,channel_key=$12 WHERE id=$1`,
+        [row.id,input.seq,now,valid?sample.position:null,valid?sample.contentKey:'',valid?sample.platform:row.platform,valid,reason,continuous?elapsed:0,weightedMs,remainder,channel]);
       await this.settle(c,now);
       return { accepted:true,eligible:valid&&progress };
     });

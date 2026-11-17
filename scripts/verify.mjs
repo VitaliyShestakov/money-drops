@@ -166,8 +166,11 @@ try {
   await click('[data-screen=history]');
   check(await js('document.querySelector(".history-row").textContent.includes("Заявка на вывод")'), 'Demo payout appears in transaction history');
   await screenshot('09-history'); await layout('history/380');
+  await click('[data-screen=channels]');
+  check(await js('!!document.querySelector(".screen-channels .empty-state")'), 'Demo bonus channels have an explicit empty state');
+  await layout('channels/380');
   await browser.viewport(320, 580);
-  for (const view of ['home', 'wallet', 'history', 'settings']) {
+  for (const view of ['home', 'channels', 'wallet', 'history', 'settings']) {
     await click(`[data-screen=${view}]`); await layout(`${view}/320`);
   }
   await click('[data-screen=home]'); await click('[data-screen=premium]'); await layout('subscription/320');

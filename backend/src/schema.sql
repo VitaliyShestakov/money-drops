@@ -51,3 +51,15 @@ CREATE TABLE IF NOT EXISTS bot_offsets (id integer PRIMARY KEY CHECK (id=1), nex
 CREATE INDEX IF NOT EXISTS ledger_user_date ON ledger(user_id,created_at DESC);
 
 ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS pending_weighted_ms bigint NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS bonus_channels (
+  channel text PRIMARY KEY CHECK (channel ~ '^[a-z0-9_]{3,25}$'),
+  display_name text NOT NULL CHECK (length(display_name) BETWEEN 1 AND 80),
+  multiplier_milli integer NOT NULL CHECK (multiplier_milli BETWEEN 1010 AND 5000 AND multiplier_milli % 10 = 0),
+  enabled boolean NOT NULL DEFAULT true,
+  updated_at bigint NOT NULL
+);
+ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS channel_key text NOT NULL DEFAULT '';
+ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS weight_remainder integer NOT NULL DEFAULT 0 CHECK (weight_remainder BETWEEN 0 AND 999);
+UPDATE watch_sessions SET channel_key=lower(trim(both '/' from content_key))
+  WHERE channel_key='' AND platform='Twitch' AND content_key ~* '^/[a-z0-9_]{3,25}/?$';

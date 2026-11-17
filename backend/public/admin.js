@@ -5,6 +5,11 @@ function node(tag,text){const n=document.createElement(tag);if(text)n.textConten
 async function refresh(){
   try{
     const data=await api('overview');$('#environment-badge').textContent=(data.environment==='production'?'PROD':'DEV')+' · ТЕСТОВЫЕ ДЕНЬГИ';$('#dashboard').hidden=false;$('#message').textContent='Telegram: '+data.telegram;
+    $('#channels').replaceChildren(...data.channels.map(channel=>{
+      const row=node('article'),info=node('div',channel.displayName);info.append(node('small',`twitch.tv/${channel.channel} · ×${String(channel.multiplier).replace('.',',')} · ${channel.enabled?'Включён':'Выключен'}`));row.append(info);
+      const edit=node('button','Изменить');edit.onclick=()=>{$('#channel-name').value=channel.channel;$('#channel-display').value=channel.displayName;$('#channel-multiplier').value=channel.multiplier;$('#channel-enabled').checked=channel.enabled;$('#channel-name').focus();};row.append(edit);
+      const toggle=node('button',channel.enabled?'Выключить':'Включить');toggle.onclick=async()=>{toggle.disabled=true;try{await api('channel',{...channel,enabled:!channel.enabled});await refresh();}catch(error){$('#message').textContent=error.message;toggle.disabled=false;}};row.append(toggle);return row;
+    }));
     $('#users').replaceChildren(...data.users.map(u=>{
       const row=node('article'),info=node('div',u.display_name);info.append(node('small',u.id),node('small',`Баланс ${money(u.balance_micro)} ₽ · резерв ${money(u.reserved_micro)} ₽`));row.append(info);
       const select=node('select');select.setAttribute('aria-label','Тариф '+u.display_name);
@@ -17,3 +22,5 @@ async function refresh(){
 }
 $('#login').onsubmit=async e=>{e.preventDefault();key=$('#key').value;$('#key').value='';await refresh();};
 $('#refresh').onclick=refresh;$('#logout').onclick=()=>{key='';$('#dashboard').hidden=true;$('#message').textContent='Отключено';};
+
+$('#channel-form').onsubmit=async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;try{await api('channel',{channel:$('#channel-name').value,displayName:$('#channel-display').value.trim()||undefined,multiplier:Number($('#channel-multiplier').value),enabled:$('#channel-enabled').checked});await refresh();$('#message').textContent='Канал сохранён. Повышение применяется к следующим подтверждённым интервалам.';}catch(error){$('#message').textContent=error.message;}finally{button.disabled=false;}};

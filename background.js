@@ -50,7 +50,7 @@ if(chrome.action){
   chrome.runtime.onInstalled.addListener(playbackContextChanged);
   chrome.tabs.onActivated.addListener(playbackContextChanged);
   chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===proofTabId){proofAt=0;clearTimeout(proofTimer);}playbackContextChanged();});
-  chrome.tabs.onUpdated.addListener((tabId,change)=>{if(change.status||change.mutedInfo)playbackContextChanged();else if(change.audible!==undefined)void refreshToolbar();});
+  chrome.tabs.onUpdated.addListener((tabId,change)=>{if(change.status||change.url||change.mutedInfo)playbackContextChanged();else if(change.audible!==undefined)void refreshToolbar();});
   chrome.windows.onFocusChanged.addListener(playbackContextChanged);
   chrome.storage.onChanged.addListener((changes,area)=>{
     if(area!=='local'||(!changes[ENV]&&!changes[AUTH]))return;
@@ -102,7 +102,10 @@ async function enrich(sample,tab){
   // MessageSender.tab may be stale by the time a queued sample is processed.
   const current=await chrome.tabs.get(tab.id),window=await chrome.windows.get(current.windowId);
   const focusedPopup=[...popupFocus.values()].some(popup=>popup.windowId===current.windowId&&Date.now()-popup.at<5000);
-  return {...sample,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
+  const url=new URL(current.url||sample.pageUrl);
+  const supported=url.protocol==='https:'&&['youtube.com','www.youtube.com','twitch.tv','www.twitch.tv'].includes(url.hostname);
+  const platform=['youtube.com','www.youtube.com'].includes(url.hostname)?'YouTube':'Twitch',contentKey=platform==='YouTube'?url.searchParams.get('v')||url.pathname:url.pathname;
+  return {...sample,playing:sample.playing&&supported,platform,contentKey,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
 }
 async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false){
   if(Date.now()-receivedAt>5000)return;
@@ -126,6 +129,7 @@ async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false){
 async function command(message){
   switch(message.action){
     case 'config':return request('/v1/config');
+    case 'channels':return request('/v1/channels');
     case 'state':return {...await request('/v1/me'),media:await activeSample()};
     case 'login':{
       let challenge=(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];

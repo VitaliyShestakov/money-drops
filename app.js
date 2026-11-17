@@ -23,6 +23,7 @@ const paths = {
   settings: '<path d="m9 3-1 3-3 1v3l-2 2 2 2v3l3 1 1 3h6l1-3 3-1v-3l2-2-2-2V7l-3-1-1-3z"/><circle cx="12" cy="12" r="3"/>',
   arrow: '<path d="M7 17 17 7M7 7h10v10"/>', back: '<path d="m14 5-7 7 7 7M7 12h13"/>',
   chevron: '<path d="m9 5 7 7-7 7"/>', check: '<path d="m5 12 4 4L19 6"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
   play: '<path d="m8 4 12 8-12 8z"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   bolt: '<path d="m14 2-3 8h8L9 22l2-9H4z"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
@@ -105,18 +106,32 @@ function home() {
   const currentTitle = viewing?.title;
 
   const sessionStarted = backendMode ? state.armed : active;
-  const liveReasons = {waiting:'Откройте видео на Twitch или YouTube.',paused:'Продолжите воспроизведение видео.',muted:'Включите звук в плеере и вкладке.',hidden:'Вернитесь на вкладку с видео.',offline:'Ожидаем новые сигналы просмотра.',stopped:'Запустите сессию для учёта просмотра.'};
-  const liveReason = state.otherInstallation ? 'Сессия работает на другом устройстве.' : liveReasons[state.reason] || 'Начисления подтверждаются сервером.';
-  const liveStatus = ({paused:'На паузе',muted:'Без звука',hidden:'Неактивна',offline:'Нет связи'})[state.reason] || 'Ожидание';
+  const playing = backendMode ? !!viewing?.playing : !['paused','offline'].includes(state.scenario);
+  const visible = backendMode ? !!(viewing?.visible && viewing?.focused) : state.scenario !== 'hidden';
+  const audible = backendMode ? !!viewing?.audible : state.scenario !== 'muted';
+  let status = { kind:'idle', title:'Не запущено', reason:'Нажмите «Начать заработок»', icon:'play' };
+  const paused = reason => ({ kind:'paused', title:'Пауза', reason, icon:'pause' });
+  if (state.serverError) status = paused('Нет связи с сервером');
+  else if (state.otherInstallation) status = paused('Сессия на другом устройстве');
+  else if (sessionStarted || !backendMode) {
+    if (backendMode && !viewing) status = paused('Откройте Twitch или YouTube');
+    else if (!backendMode && state.scenario === 'offline') status = paused('Нет соединения');
+    else if (!playing) status = paused('Видео на паузе');
+    else if (!visible) status = paused('Вкладка неактивна');
+    else if (!audible) status = paused('Выключен звук');
+    else if (viewing?.seeking) status = paused('Перемотка видео');
+    else if (active) status = { kind:'ok', title:'Всё ок', reason:'Начисления идут', icon:'check' };
+    else if (sessionStarted) status = paused('Подтверждаем просмотр');
+  }
+  const conditions = `<div class="conditions" aria-label="Условия просмотра"><span class="${playing ? '' : 'invalid'}">${icon('video')}${playing ? 'Видео идёт' : backendMode && !viewing ? 'Видео не найдено' : 'Видео на паузе'}</span><span class="${visible ? '' : 'invalid'}">${icon('eye')}${visible ? 'Вкладка активна' : 'Вкладка неактивна'}</span><span class="${audible ? '' : 'invalid'}">${icon('headphones')}${audible ? 'Звук включён' : backendMode && !viewing ? 'Звук не проверен' : 'Звук выключен'}</span></div>`;
   const blocked = backendMode ? !!state.otherInstallation : !scenario.eligible;
 
-  return `<section class="balance-card"><div class="balance-top"><span>${backendMode ? 'Тестовый баланс' : 'Ваш баланс'}</span><button class="plain-button" data-screen="wallet">Вывести ${icon('arrow')}</button></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> ₽ <span>сегодня</span></span><span class="wallet-caption">Доступно к выводу</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
-  <div class="section-heading"><h2>Ваша сессия</h2><span class="session-badge ${active ? 'active' : ''}"><i></i>${active ? 'В эфире' : backendMode && state.armed ? liveStatus : blocked ? 'Пауза' : 'Не запущена'}</span></div>
+  return `<section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true"><div class="status-summary"><span class="status-symbol">${icon(status.icon)}</span><strong class="status-title">${status.title}</strong><p class="session-caption status-reason">${status.reason}</p></div>${conditions}</section><section class="balance-card"><div class="balance-top"><span>${backendMode ? 'Тестовый баланс' : 'Ваш баланс'}</span><button class="plain-button" data-screen="wallet">Вывести ${icon('arrow')}</button></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> ₽ <span>сегодня</span></span><span class="wallet-caption">Доступно к выводу</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
+  <div class="section-heading"><h2>Ваша сессия</h2></div>
   <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon ${currentPlatform === 'YouTube' ? 'is-youtube' : ''}">${icon(currentPlatform === 'YouTube' ? 'youtube' : 'twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
   <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ ${rateMoney(rateMicro(state))} <small>₽/час</small>${planInfo(state).multiplier === 2 ? '<span class="rate-multiplier">×2</span>' : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>₽</small></strong></div></div>
   <button class="primary-button session-button ${active ? 'running-button' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${blocked ? 'disabled' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionStarted ? 'Остановить' : 'Начать заработок'}${active ? '<span class="equalizer"><i></i><i></i><i></i></span>' : ''}</button>
-  <p class="session-caption ${blocked ? 'warning-text' : ''}">${backendMode ? (active ? 'Подтверждённые сервером тестовые начисления.' : liveReason) : blocked ? scenario.reason : active ? (backendMode ? 'Счётчик — оценка. Баланс подтверждает сервер.' : 'Смотрите как обычно. Остальное — мы.') : 'Запустите сессию и смотрите любимое.'}</p></section>
-  <div class="conditions" aria-label="Условия просмотра"><span class="${(backendMode ? !state.media?.playing : state.scenario === 'paused' || state.scenario === 'offline') ? 'invalid' : ''}">${icon('video')}Видео идёт</span><span class="${(backendMode ? !state.media?.visible || !state.media?.focused : state.scenario === 'hidden') ? 'invalid' : ''}">${icon('eye')}Вкладка активна</span><span class="${(backendMode ? !state.media?.audible : state.scenario === 'muted') ? 'invalid' : ''}">${icon('headphones')}Звук включён</span></div>
+  </section>
   <button class="upgrade-card" data-screen="premium"><span class="upgrade-symbol">${icon('bolt')}</span><span><strong>${planInfo(state).name === 'Буст' ? 'Буст подключён · ставка ×2' : isAuto(state) ? 'Автозапуск есть. Добавим Буст?' : 'Автозапуск или больше бонусов?'}</strong><span>${planInfo(state).name === 'Буст' ? 'Повышенная ставка и автозапуск сессий' : 'Авто · 99 ₽ / Буст ×2 · 299 ₽ за 30 дней'}</span></span>${icon('chevron')}</button>`;
 }
 function welcome() {
@@ -308,8 +323,8 @@ async function refreshRemote() {
       }
     }
     const next = await remote('state');
-    const mediaChanged = ['playing','visible','focused','audible','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
-    const important = mediaChanged || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
+    const mediaChanged = ['playing','visible','focused','audible','seeking','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
+    const important = mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);
     if (important) render();
     else if (!state.running) paintSessionCounter(false);

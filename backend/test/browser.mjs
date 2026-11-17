@@ -46,6 +46,7 @@ try{
   ticker=setInterval(()=>db.transaction(c=>service.settle(c)).catch(()=>{}),1000);
   popup=await connect();await popup.viewport(380,580);await popup.media('dark');
   await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
+  await until(()=>popup.evaluate('!!document.querySelector(".welcome")'),'guest popup ready');
   const authKey=production?'money-drops-production-auth':'money-drops-dev-auth';
   await popup.evaluate(`chrome.storage.local.set({'money-drops-environment':${JSON.stringify(production?'demo':'development')},${JSON.stringify(authKey)}:${JSON.stringify(auth.token)}})`);
   await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
@@ -114,6 +115,9 @@ try{
   await until(()=>popup.evaluate('!!document.querySelector(".balance-card")'),'native popup authenticated');
   await until(()=>popup.evaluate('document.querySelector(".viewing-creator").textContent.includes("money_drops_test")'),'current streamer label');
   check(await popup.evaluate('document.querySelector(".viewing-creator").textContent === "Twitch · money_drops_test"'),'Native popup displays the current streamer');
+  check(await popup.evaluate('document.querySelector(".app-content").firstElementChild.matches(".viewing-status")'),'Viewing status is the first block above the balance');
+  await until(()=>popup.evaluate('document.querySelector(".status-title").textContent === "Всё ок"'),'clear healthy status');
+  check(true,'Confirmed active playback explicitly says everything is OK');
   check(await popup.evaluate('document.querySelector(".viewing-tab").textContent === "Money Drops playback <test> - Twitch" && !document.querySelector(".viewing-tab test")'),'Current tab title renders as text without interpreting page markup');
   await popup.evaluate('globalThis.originalRequestAnimationFrame=requestAnimationFrame;window.requestAnimationFrame=()=>0;');
 
@@ -135,8 +139,9 @@ try{
   await popup.evaluate(`globalThis.counterTrace={last:0,drops:0};globalThis.counterTraceTimer=setInterval(()=>{const value=document.querySelector('.session-number')?.dataset.value;if(!value)return;const amount=Math.round(Number(value.replace(',','.'))*1e6);if(amount<counterTrace.last)counterTrace.drops++;counterTrace.last=amount;},20)`);
 
   await page.evaluate('document.querySelector("video").pause()');
-  await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".session-badge").textContent.includes("На паузе")'),'paused native popup');
+  await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".viewing-status").textContent.includes("Видео на паузе")'),'paused native popup');
   await until(async()=>await badge()==='II','paused badge');check(true,'Toolbar badge switches to pause when the video pauses');
+  check(await popup.evaluate('!!document.querySelector(".status-paused .status-symbol") && document.querySelector(".status-reason").textContent === "Видео на паузе"'),'Top status explains the video pause with a pause icon');
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalTabGet=chrome.tabs.get;chrome.tabs.get=async(...args)=>({...await originalTabGet(...args),active:false});'});
   await until(()=>popup.evaluate('document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'inactive condition updates while already paused');
   check(true,'Popup refreshes tab activity even when the session remains paused');
@@ -168,6 +173,8 @@ try{
   await until(async()=> !(await snapshot()).running,'muted playback stopped');await wait(1500);
   const muted=(await snapshot()).balanceMicro;await wait(5500);
   check((await snapshot()).balanceMicro===muted,'Muted playback stops server accrual');
+  const mutedStatus=await worker.send('Runtime.evaluate',{expression:'chrome.action.getTitle({})',awaitPromise:true,returnByValue:true});
+  check(mutedStatus.result.value.includes('Звук выключен'),'Muted status names the actual sound problem');
   await until(async()=>await badge()==='II','muted badge');
   check(true,'Toolbar badge reflects muted playback with the popup closed');
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalFetch=fetch;globalThis.fetch=async()=>{throw new TypeError("Isolated offline fixture");};'});

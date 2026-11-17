@@ -102,6 +102,7 @@ try {
   check(contrast >= 4.5, 'Primary action text contrast is at least 4.5:1');
   await click('[data-action=start]');
   await eventually('!!document.querySelector(".is-running")');
+  check(await js('document.querySelector(".status-title").textContent === "Всё ок" && document.querySelector(".app-content").firstElementChild.matches(".viewing-status")'), 'Healthy viewing status is clearly shown above the balance');
   check(await js('getComputedStyle(document.querySelector(".equalizer i")).animationName === "none"'), 'Reduced-motion preference disables session animation');
   check(await js('[...document.querySelectorAll(".counter-track")].every(track=>track.getAnimations().length===0)'), 'Reduced-motion preference disables digit rolling');
   await browser.media('dark', 'no-preference');
@@ -118,6 +119,7 @@ try {
   await js('document.querySelector("#scenario").value="muted";document.querySelector("#scenario").dispatchEvent(new Event("change",{bubbles:true}))');
   await click('[data-screen=home]');
   check(await js('document.querySelector(".session-button").disabled && document.querySelector(".session-caption").textContent.includes("звук")'), 'Muted scenario stops and disables accrual');
+  check(await js('document.querySelector(".status-title").textContent === "Пауза" && document.querySelector(".status-reason").textContent === "Выключен звук" && document.querySelector(".conditions span:nth-child(3)").textContent.includes("Звук выключен")'), 'Muted playback shows a prominent pause reason and truthful sound label');
   const frozenCounter = await js('document.querySelector(".session-number").dataset.value');
   await js('new Promise(resolve => setTimeout(resolve, 1150))');
   check(await js(`document.querySelector('.session-number').dataset.value === ${JSON.stringify(frozenCounter)}`), 'Sub-kopeck counter stays frozen while playback is blocked');

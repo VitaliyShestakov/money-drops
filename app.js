@@ -1,6 +1,6 @@
 import { environment, setEnvironment, remote } from './client.js';
 import { BUILD_ENV, API_URL } from './runtime-config.js';
-import { initialState, update, settle, isAuto, planInfo, rateMicro, PLANS, SCENARIOS, MICRO, MIN_WITHDRAW_MICRO, sessionTime, sessionMicro, sessionAmount } from './model.js';
+import { initialState, update, settle, isAuto, planInfo, rateMicro, PLANS, SCENARIOS, MICRO, MIN_WITHDRAW_MICRO, sessionTime, sessionMicro, sessionAmount, remoteCounterState } from './model.js';
 
 const app = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -11,7 +11,7 @@ const productionBuild = BUILD_ENV === 'production';
 const backendMode = await environment() !== 'demo';
 let serverConfig = {}, refreshing = false;
 let state, screen = 'home', writeQueue = Promise.resolve(), notificationTimer;
-let counterFrame = 0;
+let counterTimer;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const money = value => (value / MICRO).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const rateMoney = value => (value / MICRO).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
@@ -152,9 +152,9 @@ ${productionBuild ? '' : `<label class="field-label environment-label" for="envi
 }
 function render() {
   app.innerHTML = state.auth !== 'ready' ? welcome() : `${header()}<main class="app-content screen-${screen}${backendMode ? ' remote-screen' : ''}" tabindex="-1">${({ home, wallet, history, premium, settings })[screen]()}</main>${nav()}`;
-  cancelAnimationFrame(counterFrame);
+  clearTimeout(counterTimer);
   paintSessionCounter(false);
-  if (state.running && screen === 'home' && !reducedMotion.matches) counterFrame = requestAnimationFrame(animateSessionCounter);
+  scheduleCounterTick();
 }
 
 function paintSessionCounter(animate = true) {
@@ -162,6 +162,7 @@ function paintSessionCounter(animate = true) {
   if (!node) return;
   const value = sessionAmount(sessionMicro(state, Date.now()));
   if (node.dataset.value === value) return;
+  node.style.setProperty('--counter-duration', `${Math.min(90, Math.max(25, 2_700_000 / Math.max(1, rateMicro(state))))}ms`);
   if (node.children.length !== value.length) {
     node.replaceChildren(...Array.from(value, (char, index) => {
       const column = document.createElement('span');
@@ -169,12 +170,13 @@ function paintSessionCounter(animate = true) {
       column.className = 'counter-digit' + (index > value.indexOf(',') + 2 ? ' counter-subkopeck' : '');
       const track = document.createElement('span');
       track.className = 'counter-track';
-      for (let digit = 0; digit <= 10; digit++) {
+      for (let digit = 0; digit < 20; digit++) {
         const cell = document.createElement('span'); cell.textContent = String(digit % 10); track.append(cell);
       }
       track.addEventListener('transitionend', event => {
-        if (event.propertyName !== 'transform' || track.style.getPropertyValue('--digit') !== '10') return;
-        track.style.transition = 'none'; track.style.setProperty('--digit', '0');
+        const position = Number(track.style.getPropertyValue('--digit'));
+        if (event.propertyName !== 'transform' || position < 10) return;
+        track.style.transition = 'none'; track.style.setProperty('--digit', String(position % 10));
         track.getBoundingClientRect(); track.style.transition = '';
       });
       column.append(track); return column;
@@ -186,24 +188,36 @@ function paintSessionCounter(animate = true) {
     const column = node.children[index];
     if (column.dataset.digit === digit) return;
     const track = column.firstElementChild;
-    const wrap = animate && !reducedMotion.matches && column.dataset.digit === '9' && digit === '0';
+    // Normalize a completed rollover before the next digit, even if transitionend was delayed.
+    if (Number(track.style.getPropertyValue('--digit')) >= 10) {
+      track.style.transition = 'none'; track.style.setProperty('--digit', String(Number(track.style.getPropertyValue('--digit')) % 10));
+      track.getBoundingClientRect(); track.style.transition = '';
+    }
+    const wrap = animate && !reducedMotion.matches && Number(digit) < Number(column.dataset.digit);
     if (!animate || reducedMotion.matches) track.style.transition = 'none';
-    track.style.setProperty('--digit', wrap ? '10' : digit);
+    track.style.setProperty('--digit', wrap ? String(10 + Number(digit)) : digit);
     column.dataset.digit = digit;
     if (!animate || reducedMotion.matches) { track.getBoundingClientRect(); track.style.transition = ''; }
   });
   node.dataset.value = value;
   document.querySelector('.session-value-a11y').textContent = value;
 }
-function animateSessionCounter() {
-  paintSessionCounter();
-  if (state.running && screen === 'home' && !reducedMotion.matches) counterFrame = requestAnimationFrame(animateSessionCounter);
+function scheduleCounterTick() {
+  clearTimeout(counterTimer);
+  if (!state?.running || screen !== 'home' || document.visibilityState === 'hidden') return;
+  counterTimer = setTimeout(() => {
+    paintSessionCounter(!reducedMotion.matches);
+    scheduleCounterTick();
+  }, reducedMotion.matches ? 1000 : 50);
 }
-reducedMotion.addEventListener('change', () => {
-  cancelAnimationFrame(counterFrame);
+function resetCounterTicker() {
+  clearTimeout(counterTimer);
   paintSessionCounter(false);
-  if (state.running && screen === 'home' && !reducedMotion.matches) counterFrame = requestAnimationFrame(animateSessionCounter);
-});
+  scheduleCounterTick();
+}
+reducedMotion.addEventListener('change', resetCounterTicker);
+document.addEventListener('visibilitychange', resetCounterTicker);
+addEventListener('pagehide', () => clearTimeout(counterTimer));
 function showModal(title, body, buttons) {
   modal.innerHTML = `<div class="modal-top"><span class="modal-symbol">${icon('info')}</span><button class="icon-button" data-modal="close" aria-label="Закрыть">${icon('close')}</button></div><h2 id="modal-title">${title}</h2>${body}<div class="modal-buttons">${buttons}</div>`;
   modal.showModal();
@@ -271,10 +285,7 @@ modal.addEventListener('click', event => { if (event.target === modal) { const r
 
 function guestRemote() { return { ...initialState(), balanceMicro: 0, todayMicro: 0, history: [], remote: true, serverRateMicro: 0, sessionEarnedMicro: 0 }; }
 function applyRemote(next) {
-  const previous = state;
-  const sameSession = previous?.remote && previous.sessionId === next.sessionId;
-  const sameAmount = sameSession && previous.sessionEarnedMicro === next.sessionEarnedMicro;
-  state = { ...next, remote: true, displayAt: sameAmount ? previous.displayAt : Date.now(), displayFromMicro: sameAmount ? previous.displayFromMicro : sameSession ? sessionMicro(previous,Date.now()) : next.sessionEarnedMicro };
+  state = remoteCounterState(next, state);
 }
 async function refreshRemote() {
   if (refreshing) return;
@@ -291,7 +302,7 @@ async function refreshRemote() {
     const important = mediaChanged || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);
     if (important) render();
-    else paintSessionCounter();
+    else if (!state.running) paintSessionCounter(false);
   } catch (error) {
     if (state.auth === 'ready') { state.running = false; state.serverError = error.message; render(); }
   } finally { refreshing = false; }
@@ -311,8 +322,7 @@ setInterval(() => {
   document.querySelectorAll('.balance-value').forEach(el => { el.textContent = money(state.balanceMicro); });
   document.querySelectorAll('.today-value').forEach(el => { el.textContent = money(state.todayMicro); });
   document.querySelectorAll('.timer').forEach(el => { el.textContent = sessionTime(state.elapsedMs); });
-  // Chrome may suspend animation frames in a native popup; keep confirmed values fresh.
-  paintSessionCounter(!reducedMotion.matches);
+
   if (backendMode && ++ticks % 2 === 0) refreshRemote();
   else if (!backendMode && (++ticks % 5 === 0 || previous !== state.running)) save();
 }, 1000);

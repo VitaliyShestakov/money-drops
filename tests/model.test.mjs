@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialState, update, settle, isAuto, rateMicro, MICRO, sessionTime, sessionMicro, sessionAmount } from '../model.js';
+import { initialState, update, settle, isAuto, rateMicro, MICRO, sessionTime, sessionMicro, sessionAmount, sessionMicroExact, remoteCounterState } from '../model.js';
 
 const base = 1_800_000_000_000;
 function ready() {
@@ -138,4 +138,34 @@ test('old saved sessions migrate without changing the balance', () => {
   const next = settle(legacy, base);
   assert.equal(next.sessionEarnedMicro, 30_000);
   assert.equal(next.balanceMicro, legacy.balanceMicro);
+});
+
+test('confirmed counter stays continuous across uneven heartbeat batches and repeated API polls',()=>{
+  const next=(earned)=>({remote:true,running:true,sessionId:'session',sessionEarnedMicro:earned});
+  let state=remoteCounterState(next(0),null,base),last=0,lastChange=base+6000,maxGap=0;
+  const confirmations=new Map([[6000,41],[10000,83],[16000,125],[20000,167],[26000,208]]);
+  for(let time=0;time<=30000;time+=50){
+    const now=base+time;
+    if(confirmations.has(time)){
+      const before=sessionMicroExact(state,now);
+      state=remoteCounterState(next(confirmations.get(time)),state,now);
+      assert.equal(sessionMicroExact(state,now),before,'confirmations must not jump the displayed position');
+    }else if(time%2000===0)state=remoteCounterState(next(state.sessionEarnedMicro),state,now);
+    const value=sessionMicro(state,now);
+    assert.ok(value>=last);assert.ok(value<=state.sessionEarnedMicro);
+    if(value>last&&time>=6000){maxGap=Math.max(maxGap,now-lastChange);lastChange=now;}
+    last=value;
+  }
+  assert.ok(maxGap<=300,'confirmed counter must not stall between heartbeat batches');
+});
+test('confirmed interpolation keeps fractions on refresh and freezes on pause',()=>{
+  let state=remoteCounterState({sessionId:'one',running:true,sessionEarnedMicro:0},null,base);
+  state=remoteCounterState({sessionId:'one',running:true,sessionEarnedMicro:41},state,base+5000);
+  const before=sessionMicroExact(state,base+6234);assert.ok(!Number.isInteger(before));
+  state=remoteCounterState({sessionId:'one',running:true,sessionEarnedMicro:82},state,base+6234);
+  assert.equal(sessionMicroExact(state,base+6234),before);
+  state=remoteCounterState({...state,running:false},state,base+7000);
+  assert.equal(sessionMicro(state,base+7000),82);assert.equal(sessionMicro(state,base+60000),82);
+  const restarted=remoteCounterState({sessionId:'two',running:true,sessionEarnedMicro:0},state,base+8000);
+  assert.equal(sessionMicro(restarted,base+8000),0);
 });

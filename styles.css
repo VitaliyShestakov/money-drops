@@ -15,7 +15,7 @@
 .session-earned .session-counter{display:inline-flex;align-items:baseline;gap:5px;font-size:18px;letter-spacing:-.3px;white-space:nowrap}
 .session-number{display:inline-flex;align-items:baseline;font-variant-numeric:tabular-nums;letter-spacing:0}
 .counter-digit{display:inline-block;flex:none;width:.64em;height:1.2em;line-height:1.2em;overflow:hidden;vertical-align:bottom}
-.counter-track{display:block;transform:translateY(calc(var(--digit,0) * -1.2em));transition:transform .11s cubic-bezier(.2,.65,.35,1)}
+.counter-track{display:block;transform:translateY(calc(var(--digit,0) * -1.2em));transition:transform var(--counter-duration,90ms) linear}
 .counter-track>span{display:block;height:1.2em;line-height:1.2em;text-align:center}
 .counter-separator{width:.3em}.counter-subkopeck{color:#bb9ae9}.is-running .session-counter{color:#e6d7ff}
 .session-value-a11y{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

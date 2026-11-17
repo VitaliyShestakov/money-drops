@@ -98,6 +98,9 @@ try{
   check((await snapshot()).balanceMicro>nativeBefore,'Focused native popup preserves accrual when Chrome reports its owner window unfocused');
   await until(async()=>await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')>nativeEarnedBefore/1e6,'counter advances without animation frames');
   check(true,'Confirmed earnings counter advances even when Chrome suspends popup animation frames');
+  const cadence=await popup.evaluate(`new Promise(resolve=>{let previous=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6),changes=0,maxStep=0;const timer=setInterval(()=>{const value=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6);if(value!==previous){changes++;maxStep=Math.max(maxStep,value-previous);previous=value;}},25);setTimeout(()=>{clearInterval(timer);resolve({changes,maxStep});},3200);})`);
+  check(cadence.changes>=10&&cadence.maxStep<=3,'Native popup counter advances in small frequent steps with animation frames suspended');
+
   check(await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')<=(await snapshot()).sessionEarnedMicro/1e6,'Displayed counter never exceeds server-confirmed earnings');
   await popup.evaluate('window.requestAnimationFrame=originalRequestAnimationFrame;delete globalThis.originalRequestAnimationFrame;');
 

@@ -114,17 +114,31 @@ export function sessionTime(ms) {
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
 }
 
-// Project the same accrual between ledger ticks; this never changes the balance.
-export function sessionMicro(state, now = state.settledAt) {
+// Keep a small display buffer across five-second heartbeat batches plus API polling.
+// Fractional display positions prevent rounding each refresh from slowing the wheel.
+export function remoteCounterState(next, previous, now = Date.now()) {
+  const sameSession = previous?.remote && previous.sessionId === next.sessionId;
+  const sameAmount = sameSession && previous.sessionEarnedMicro === next.sessionEarnedMicro;
+  return { ...next, remote: true,
+    displayAt: sameAmount ? previous.displayAt : now,
+    displayFromMicro: sameAmount ? previous.displayFromMicro : sameSession ? sessionMicroExact(previous, now) : next.sessionEarnedMicro
+  };
+}
+export function sessionMicroExact(state, now = state.settledAt) {
   if (state.remote) {
-    if (!state.running) return state.sessionEarnedMicro;
-    const from = state.displayFromMicro ?? state.sessionEarnedMicro;
-    const progress = Math.max(0, Math.min(1, (now - (state.displayAt || now)) / 4500));
-    return Math.floor(from + (state.sessionEarnedMicro - from) * progress);
+    const target = state.sessionEarnedMicro;
+    if (!state.running) return target;
+    const from = Math.min(target, state.displayFromMicro ?? target);
+    const progress = Math.max(0, Math.min(1, (now - (state.displayAt ?? now)) / 7000));
+    return from + (target - from) * progress;
   }
   const end = state.plan !== 'free' ? Math.min(now, state.planUntil) : now;
   const pendingMs = state.running ? Math.max(0, end - state.settledAt) : 0;
   return sessionEarned(state) + Math.floor((state.carry + pendingMs * rateMicro(state, state.settledAt)) / 3_600_000);
+}
+
+export function sessionMicro(state, now = state.settledAt) {
+  return Math.floor(sessionMicroExact(state, now));
 }
 
 export function sessionAmount(micro) {

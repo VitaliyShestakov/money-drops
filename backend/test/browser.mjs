@@ -226,7 +226,7 @@ try{
   await until(()=>popup.evaluate('document.querySelector(".status-ok .status-title")?.textContent === "Начисления идут"'),'clear healthy status');
   check(true,'Confirmed active playback shows the green accrual status');
   check(await popup.evaluate('document.querySelector(".rate-multiplier").textContent === "×1,5" && document.querySelector(".current-rate-value").textContent === "150,00"'),'Native popup shows the active channel bonus next to its rate');
-  check(await popup.evaluate('document.querySelector(".viewing-tab").textContent === "Money Drops playback <test> - Twitch" && !document.querySelector(".viewing-tab test")'),'Current tab title renders as text without interpreting page markup');
+  check(await popup.evaluate('document.querySelector(".watch-stream").children.length === 3 && !!document.querySelector(".watch-stream .timer")'),'Channel header contains the platform, streamer line and timer');
   await popup.evaluate('globalThis.originalRequestAnimationFrame=requestAnimationFrame;window.requestAnimationFrame=()=>0;');
 
   // Windows can mark the owning browser window unfocused while its action popup has focus.

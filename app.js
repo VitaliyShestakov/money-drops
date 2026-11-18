@@ -133,9 +133,7 @@ function home() {
   const scenario = SCENARIOS[state.scenario];
   const active = state.running;
   const viewing = backendMode ? state.media : null;
-  const currentPlatform = 'Twitch';
-  const creator = viewing?.creator;
-  const currentTitle = viewing?.title;
+  const channelLabel = viewing?.creator ? `Twitch · ${viewing.creator}` : 'Twitch';
 
   const nonLiveReason = liveBlockReason(viewing);
   const sessionStarted = backendMode ? state.armed : active;
@@ -161,7 +159,6 @@ function home() {
   const blocked = backendMode ? (!!state.otherInstallation || (!sessionStarted && !!nonLiveReason)) : !scenario.eligible;
   const multiplier = combinedMultiplier();
   const boosted = multiplier > 1 && rateMicro(state) > baseRate();
-  const twitchTitle = currentTitle || (backendMode && !viewing ? 'Откройте прямой эфир' : scenario.title);
 
   return `
   <section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true">
@@ -177,10 +174,7 @@ function home() {
   <section class="watch-card ${active ? 'is-running' : ''}" aria-label="Баланс и сессия">
     <div class="watch-stream">
       <span class="platform-icon">${icon('twitch')}</span>
-      <div class="viewing-details">
-        <strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong>
-        <span class="viewing-tab" title="${escape(twitchTitle)}">${escape(twitchTitle)}</span>
-      </div>
+      <strong class="viewing-creator" title="${escape(channelLabel)}">${escape(channelLabel)}</strong>
       <span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span>
     </div>
     <div class="watch-balance">
@@ -397,7 +391,7 @@ async function refreshRemote() {
       }
     }
     const next = await remote('state');
-    const mediaChanged = ['live','playing','visible','focused','audible','seeking','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
+    const mediaChanged = ['live','playing','visible','focused','audible','seeking','creator','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
     const eventsChanged = JSON.stringify(state.sessionEvents ?? []) !== JSON.stringify(next.sessionEvents ?? []);
     const important = eventsChanged || state.rewardMultiplier !== next.rewardMultiplier || state.channelMultiplier !== next.channelMultiplier || state.bonusChannel?.channel !== next.bonusChannel?.channel || mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);

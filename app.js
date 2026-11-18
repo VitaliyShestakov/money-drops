@@ -1,7 +1,7 @@
 import { liveBlockReason } from './toolbar.js';
 import { environment, setEnvironment, remote } from './client.js';
 import { BUILD_ENV } from './runtime-config.js';
-import { initialState, update, settle, isAuto, planInfo, rateMicro, SCENARIOS, MICRO, sessionTime, sessionMicro, sessionAmount, remoteCounterState } from './model.js';
+import { initialState, update, settle, isAuto, planInfo, rateMicro, PLANS, SCENARIOS, MICRO, sessionTime, sessionMicro, sessionAmount, remoteCounterState } from './model.js';
 
 const app = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -98,6 +98,18 @@ function nav() {
   return `<nav class="bottom-nav" aria-label="Основная навигация">${[['home', 'Главная'], ['channels', 'Каналы'], ['settings', 'Настройки']].map(([key, title]) => `<button data-screen="${key}" ${screen === key ? 'aria-current="page"' : ''}>${icon(key === 'channels' ? 'twitch' : key)}<span>${title}</span>${screen === key ? '<i></i>' : ''}</button>`).join('')}</nav>`;
 }
 function balance(cls = '') { return `<span class="balance-value ${cls}">${money(state.balanceMicro)}</span><span class="currency coin-currency">◈</span>`; }
+function sessionAutostart() {
+  const available = isAuto(state);
+  const attributes = available
+    ? `data-action="toggle-auto" role="switch" aria-checked="${!!state.autoStart}"`
+    : 'data-action="autostart-plans" aria-haspopup="dialog" aria-label="Автозапуск по подписке «Авто»" aria-describedby="autostart-plan-hint"';
+  return `<button type="button" class="session-autostart ${available ? '' : 'is-locked'}" ${attributes}>
+    <span class="session-autostart-copy">Автозапуск
+      ${available ? '' : `<small id="autostart-plan-hint">«Авто» · ${PLANS.auto.price} ₽</small>`}
+    </span>
+    <span class="session-autostart-track" aria-hidden="true"><span>${available ? '' : icon('lock')}</span></span>
+  </button>`;
+}
 function home() {
   const scenario = SCENARIOS[state.scenario];
   const active = state.running;
@@ -133,7 +145,10 @@ function home() {
   <div class="section-heading"><h2>Ваша сессия</h2></div>
   <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon">${icon('twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
   <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ <span class="current-rate-value">${rateMoney(rateMicro(state))}</span> <small>монет/час</small>${combinedMultiplier() > 1 ? `<span class="rate-multiplier" title="Подписка ×${factor(planInfo(state).multiplier)} · канал ×${factor(state.channelMultiplier ?? 1)}">×${factor(combinedMultiplier())}</span>` : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>◈</small></strong></div></div>
+  <div class="session-actions">
   <button class="primary-button session-button ${active ? 'running-button' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${blocked ? 'disabled' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionStarted ? 'Остановить' : 'Начать заработок'}${active ? '<span class="equalizer"><i></i><i></i><i></i></span>' : ''}</button>
+  ${sessionAutostart()}
+  </div>
   </section>
   <button class="upgrade-card telegram-card" data-action="telegram"><span class="upgrade-symbol">${icon('telegram')}</span><span><strong>Кейсы и инвентарь — в Telegram</strong><span>Откройте Money Drops через бота</span></span>${icon('arrow')}</button>`;
 }
@@ -276,6 +291,14 @@ app.addEventListener('click', async event => {
     case 'login': case 'join': case 'start': case 'stop': await dispatch({ type: action }); break;
     case 'verify': if (!backendMode && !state.channelSubscribed) notify('Сначала нажмите «Подписаться на канал».'); else await dispatch({ type: 'verify' }); break;
     case 'reset-login': await dispatch({ type: 'reset' }); break;
+    case 'autostart-plans':
+      showModal(
+        'Автозапуск',
+        `<p>Начисления запускаются сами, когда вы смотрите прямой эфир Twitch и условия просмотра выполнены.</p>
+         <p class="autostart-plan-price"><strong>Подписка «Авто»</strong><span>${PLANS.auto.price} ₽ / 30 дней</span></p>`,
+        '<button class="primary-button" data-modal="telegram">Посмотреть тарифы в Telegram</button>'
+      );
+      break;
     case 'toggle-auto': await dispatch({ type: 'autostart', value: !state.autoStart }); break;
     case 'telegram': await remote('telegram'); break;
     case 'rate-info': showModal('Как начисляются монеты?', `<p>База ${rateMoney(baseRate())} монет/час × подписка ${factor(planInfo(state).multiplier)} × канал ${factor(state.channelMultiplier ?? 1)} = <strong>${rateMoney(rateMicro(state))} монет/час</strong>.</p><p>Монеты не имеют денежного курса. Кейсы и инвентарь доступны в Telegram Mini App. Сейчас всё работает в тестовом режиме.</p>`, '<button class="primary-button" data-modal="close">Понятно</button>'); break;
@@ -294,6 +317,7 @@ modal.addEventListener('click', async event => {
   button.disabled = true;
   try {
     if (action === 'admin') await remote('admin');
+    else if (action === 'telegram') await remote('telegram');
     else if (action === 'reset') { screen = 'home'; await dispatch({ type: 'reset' }); }
     modal.close();
   } catch (error) { modal.close(); notify(error.message); }

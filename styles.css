@@ -42,3 +42,93 @@ button.demo-label{background:transparent;font-family:inherit}button.demo-label:h
 .screen-home .balance-card .small-badge{font-size:7px;line-height:11px;padding:2px 5px}@media(max-height:540px){.screen-home .balance-card{height:96px}.screen-home .balance-amount{font-size:32px}}
 
 .channel-retry-note{color:#b9a4cf;font-size:9px;line-height:16px;text-align:center;margin:12px 0}.channel-error{line-height:16px;overflow-wrap:anywhere}.screen-channels .empty-state p{overflow-wrap:anywhere}
+
+/* Session controls keep the manual action and autostart within reach. */
+.session-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.screen-home .session-actions .session-button {
+  height: auto;
+  min-height: 40px;
+  padding: 8px;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
+}
+.session-actions .running-button {
+  border: 1px solid #a471e476;
+  color: #ecdcff;
+}
+.session-actions .equalizer { display: none; }
+.session-autostart {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  background: #251e32;
+  border: 1px solid #8d66bc;
+  border-radius: 10px;
+  color: #ede2ff;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.session-autostart:hover { border-color: #bd96ff; }
+.session-autostart-copy { display: grid; gap: 2px; text-align: left; }
+.session-autostart-copy small { color: #d2c0e5; font-size: 9px; font-weight: 500; }
+.session-autostart-track {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  border: 1px solid #9876b7;
+  border-radius: 20px;
+  background: #342744;
+}
+.session-autostart-track > span {
+  display: grid;
+  place-items: center;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #c8b4df;
+  color: #38204e;
+  transition: transform .18s ease, background .18s ease;
+}
+.session-autostart-track .icon { width: 9px; height: 9px; stroke-width: 2.25; }
+.session-autostart[aria-checked="true"] {
+  border-color: #b38aff;
+  background: #34204d;
+}
+.session-autostart[aria-checked="true"] .session-autostart-track {
+  background: #9146ff;
+  border-color: #b98cff;
+}
+.session-autostart[aria-checked="true"] .session-autostart-track > span {
+  transform: translateX(13px);
+  background: #fff;
+}
+dialog .autostart-plan-price {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: #d2c0e5;
+  justify-content: space-between;
+  padding: 10px;
+  border: 1px solid #8d66bc;
+  border-radius: 9px;
+  background: #30213e;
+}
+.screen-home .session-card { border-color: #77638b70; }
+.screen-home .balance-card { border-color: #8664b883; }
+.screen-home .metric-label,
+.screen-home .viewing-tab { color: #c9bdd5; }
+.screen-home .viewing-status .status-reason { color: #d0c3db; }
+@media (prefers-reduced-motion: reduce) {
+  .session-autostart-track > span { transition: none; }
+}

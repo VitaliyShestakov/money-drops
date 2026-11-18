@@ -1,3 +1,11 @@
+export function liveBlockReason(media) {
+  if (!media || media.live === true) return '';
+  const path = media.contentKey || '';
+  if (/\/clips?(?:\/|$)/i.test(path)) return 'Клипы не засчитываются';
+  if (/\/videos(?:\/|$)/i.test(path)) return 'Записи эфиров не засчитываются';
+  return 'Откройте прямой эфир';
+}
+
 export function toolbarBadge({state,media,authenticated=false,demo=false,offline=false,proofAt=0,proofTabId,now=Date.now(),production=false}) {
   const name=production?'Money Drops':'Money Drops · Dev';
   const balance=Number.isSafeInteger(state?.balanceMicro)?'\nМонеты просмотра: '+(state.balanceMicro/1e6).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' монет':'';
@@ -8,7 +16,7 @@ export function toolbarBadge({state,media,authenticated=false,demo=false,offline
   if(state?.otherInstallation)return view('II','#b45309','Сессия на другом устройстве');
   if(!state?.armed)return view('','#64748b','Сессия не запущена');
   const fresh=proofAt>0&&now-proofAt<15_000&&now>=proofAt&&media?.tabId===proofTabId;
-  const eligible=media?.playing&&media.visible&&media.focused&&media.audible&&!media.seeking;
+  const eligible=media?.live===true&&media.playing&&media.visible&&media.focused&&media.audible&&!media.seeking;
   if(state.running&&fresh&&eligible){
     const channel=String(media.contentKey||'').replace(/^\/|\/$/g,'').toLowerCase();
     const multiplier=state.channelMultiplier;
@@ -19,6 +27,6 @@ export function toolbarBadge({state,media,authenticated=false,demo=false,offline
     }
     return view('✓','#15803d','Начисления идут');
   }
-  const reason=!media?'Откройте Twitch':!media.playing?'Видео на паузе':!media.visible||!media.focused?'Вкладка неактивна':!media.audible?'Звук выключен':media.seeking?'Перемотка':'Ожидаем подтверждение просмотра';
+  const reason=liveBlockReason(media)||(!media?'Откройте Twitch':!media.playing?'Видео на паузе':!media.visible||!media.focused?'Вкладка неактивна':!media.audible?'Звук выключен':media.seeking?'Перемотка':'Ожидаем подтверждение просмотра');
   return view('II','#b45309',reason);
 }

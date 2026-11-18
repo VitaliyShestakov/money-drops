@@ -106,7 +106,10 @@ async function enrich(sample,tab){
   const url=new URL(current.url||sample.pageUrl);
   const supported=url.protocol==='https:'&&['twitch.tv','www.twitch.tv'].includes(url.hostname);
   const platform='Twitch',contentKey=url.pathname;
-  return {...sample,playing:sample.playing&&supported,platform,contentKey,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
+  // Discard live evidence if the tab navigated after the sample was taken.
+  const live = supported && /^\/[a-z0-9_]{3,25}\/?$/i.test(contentKey)
+    && sample.contentKey === contentKey && sample.live === true;
+  return {...sample,live,playing:sample.playing&&supported,platform,contentKey,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
 }
 async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false){
   if(Date.now()-receivedAt>5000)return;
@@ -116,14 +119,14 @@ async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false){
   let state=await request('/v1/me');
   if(Date.now()-receivedAt>5000)return;
   if(!forcePause&&(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id!==sample.tabId)return;
-  if(!state.armed&&state.autoStart&&state.plan!=='free'&&sample.playing&&sample.visible&&sample.focused&&sample.audible&&!state.otherInstallation){await request('/v1/sessions/start',{});state=await request('/v1/me');}
+  if(!state.armed&&state.autoStart&&state.plan!=='free'&&sample.live&&sample.playing&&sample.visible&&sample.focused&&sample.audible&&!sample.seeking&&!state.otherInstallation){await request('/v1/sessions/start',{});state=await request('/v1/me');}
   if(!state.armed){notifyPopup();return;}
   const key='md-seq-'+state.sessionId;
   const seq=Math.max((await chrome.storage.session.get(key))[key]||0,state.lastSeq||0)+1;
   await chrome.storage.session.set({[key]:seq});
   // Viewing labels stay in the extension; accounting needs only playback proof.
-  const {platform,contentKey,playing,visible,focused,audible,seeking,position}=sample;
-  const accepted=await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,playing,visible,focused,audible,seeking,position}});
+  const {platform,contentKey,live,playing,visible,focused,audible,seeking,position}=sample;
+  const accepted=await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,live,playing,visible,focused,audible,seeking,position}});
   toolbarProof(state,sample,accepted);
   notifyPopup();
 }
@@ -131,7 +134,11 @@ async function command(message){
   switch(message.action){
     case 'config':return request('/v1/config');
     case 'channels':return request('/v1/channels');
-    case 'state':return {...await request('/v1/me'),media:await activeSample()};
+    case 'state': {
+      const state = await request('/v1/me');
+      const media = await activeSample();
+      return {...state,media,running:state.running && media?.live === true};
+    }
     case 'login':{
       let challenge=(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];
       if(!challenge||challenge.expiresAt<Date.now()){

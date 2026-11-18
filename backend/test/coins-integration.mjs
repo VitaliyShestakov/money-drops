@@ -17,7 +17,7 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
  const grant=async user=>service.grantCoins({userId:user.ext.user_id,coins:1000,requestKey:randomUUID()});
  let serial=100000;
  async function user(){const login=await service.devLogin(randomUUID(),String(++serial)),ext=await service.auth(login.token),preview=await service.createPreview(ext.user_id),miniLogin=await service.consumePreview(preview.code),mini=await service.auth(miniLogin.token,'miniapp');return {ext,mini,token:login.token,miniToken:miniLogin.token};}
- async function beat(extra={}){return service.heartbeat(viewer.ext,{id:session,seq:++seq,sample:{platform:'Twitch',contentKey:'/stariy_bog',playing:true,visible:true,focused:true,audible:true,seeking:false,position,...extra}});}
+ async function beat(extra={}){return service.heartbeat(viewer.ext,{id:session,seq:++seq,sample:{platform:'Twitch',live:true,contentKey:'/stariy_bog',playing:true,visible:true,focused:true,audible:true,seeking:false,position,...extra}});}
  try{
   await t.test('legacy rubles stay archived; watch coins start at zero and use fixed multiplied rates',async()=>{
    viewer=await user();await db.query('UPDATE users SET balance_micro=12480000 WHERE id=$1',[viewer.ext.user_id]);
@@ -31,6 +31,31 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
    await beat({platform:'Other',contentKey:'/foreign',audible:true});now+=5000;position+=5;await beat({platform:'Other',contentKey:'/foreign',audible:true});assert.equal((await service.snapshot(viewer.ext)).balanceMicro,state.balanceMicro,'unsupported platforms never earn coins');assert.equal((await service.snapshot(viewer.ext)).running,false);
    const secondLogin=await service.devLogin(randomUUID(),'100001');await assert.rejects(service.start(await service.auth(secondLogin.token)),/другом устройстве/);
    assert.equal(Number((await db.query('SELECT balance_micro FROM users WHERE id=$1',[viewer.ext.user_id])).rows[0].balance_micro),12480000);await service.stop(viewer.ext);
+  });
+  await t.test('only a confirmed live channel earns across clip, archive and offline playback',async()=>{
+   session=(await service.start(viewer.ext)).id;
+   const tick=async(extra)=>{now+=5000;position+=5;return beat(extra);};
+   await tick({});await tick({});
+   const liveBalance=(await service.snapshot(viewer.ext)).balanceMicro;
+   for(const sample of [
+    {contentKey:'/stariy_bog/clip/Example',live:true},
+    {contentKey:'/videos/123456',live:true},
+    {contentKey:'/stariy_bog/videos',live:true},
+    {live:false},
+    {live:undefined}
+   ]){
+    assert.equal((await tick(sample)).eligible,false);
+    assert.equal((await tick(sample)).eligible,false);
+    const status=await service.snapshot(viewer.ext);
+    assert.equal(status.reason,'not_live');
+    assert.equal(status.running,false);
+    assert.equal(status.balanceMicro,liveBalance);
+   }
+   assert.equal((await tick({})).eligible,false);
+   assert.equal((await service.snapshot(viewer.ext)).balanceMicro,liveBalance,'returning to live does not credit the time spent away');
+   assert.equal((await tick({})).eligible,true);
+   assert.ok((await service.snapshot(viewer.ext)).balanceMicro>liveBalance);
+   await service.stop(viewer.ext);
   });
   await t.test('mini sessions and extension sessions cannot call each other; preview codes are single-use',async()=>{
    assert.equal((await req('/v1/miniapp/state',null,viewer.token)).status,403);assert.equal((await req('/v1/me',null,viewer.miniToken)).status,403);

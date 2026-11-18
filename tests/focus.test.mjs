@@ -10,7 +10,7 @@ function fixture(){
   const contexts=[{documentId:'popup-document',contextType:'POPUP',windowId:-1,documentUrl:'chrome-extension://extension/popup.html'}];
   const onConnect=event(),chrome={runtime:{id:'extension',getURL:path=>'chrome-extension://extension/'+path,onConnect,onMessage:event(),getContexts:async({documentIds})=>contexts.filter(context=>documentIds.includes(context.documentId))},storage:{local:{setAccessLevel:async()=>{}}},tabs:{get:async()=>({...tab})},windows:{get:async()=>({...window})}};
   const context=vm.createContext({chrome,URL,Date:{now:()=>now}});vm.runInContext(source,context);
-  const sample={visible:true,audible:true,playing:true};
+  const sample={contentKey:'/test_channel',live:true,visible:true,audible:true,playing:true};
   const enrich=async()=>{context.testSample=sample;context.testTab={id:1,windowId:99,active:false,mutedInfo:{muted:true}};return vm.runInContext('enrich(testSample,testTab)',context);};
   const connect=async(documentId='popup-document')=>{
     const port={name:'MD_POPUP_FOCUS',sender:{id:'extension',documentId,url:'chrome-extension://extension/popup.html'},onMessage:event(),onDisconnect:event()};await onConnect.emit(port);return port;
@@ -59,5 +59,14 @@ test('public channel and config reads complete even while the account command qu
   for(const action of ['channels','config']){
     const response=await new Promise(resolve=>f.context.chrome.runtime.onMessage.listeners[0]({type:'MD_COMMAND',action},{id:'extension',url:'chrome-extension://extension/popup.html'},resolve));
     assert.equal(response.ok,true);assert.equal(response.value.action,action);
+  }
+});
+
+test('live proof from a previous page cannot survive same-tab navigation',async()=>{
+  const f=fixture();
+  assert.equal((await f.enrich()).live,true);
+  for(const path of ['/test_channel/clip/Example','/videos/123','/another_channel']){
+    f.tab.url='https://www.twitch.tv'+path;
+    assert.equal((await f.enrich()).live,false);
   }
 });

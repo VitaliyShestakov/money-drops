@@ -15,12 +15,12 @@ export function sameSecret(a, b) {
 const planFor = (user, now) => Number(user.plan_until) > now ? PLANS[user.plan] : PLANS.free;
 const numeric = value => Number(value || 0);
 export function eligibleSample(sample) {
-  if (!sample || sample.platform!=='Twitch' || typeof sample.contentKey !== 'string' || sample.contentKey.length > 200) return false;
+  if (sample?.platform !== 'Twitch' || sample.live !== true || !twitchChannel(sample.contentKey)) return false;
   return sample.playing === true && sample.visible === true && sample.focused === true && sample.audible === true && sample.seeking === false && Number.isFinite(sample.position) && sample.position >= 0;
 }
 const reservedChannels=new Set(['directory','videos','settings','downloads','subscriptions','inventory','search','wallet']);
 export function twitchChannel(value) {
-  const match=/^\/([a-z0-9_]{3,25})\/?$/i.exec(value||'');
+  const match=typeof value==='string' && /^\/([a-z0-9_]{3,25})\/?$/i.exec(value);
   const channel=match?.[1].toLowerCase()||'';
   return reservedChannels.has(channel)?'':channel;
 }
@@ -218,7 +218,7 @@ export class Service {
       const bonus=await this.bonusChannel(c,channel);
       const weighted=(continuous?elapsed*planFor(user,now).multiplier*(bonus?Number(bonus.multiplier_milli):1000):0)+numeric(row.weight_remainder);
       const weightedMs=Math.floor(weighted/1000),remainder=weighted%1000;
-      const reason=!sample?.playing?'paused':!sample?.visible?'hidden':!sample?.focused?'hidden':!sample?.audible?'muted':!progress?'waiting':'playing';
+      const reason=!sample?.contentKey?'hidden':sample.live!==true||!channel?'not_live':!sample.playing?'paused':!sample?.visible?'hidden':!sample?.focused?'hidden':!sample?.audible?'muted':!progress?'waiting':'playing';
       await c.query(`UPDATE watch_sessions SET last_seq=$2,last_heartbeat=$3,last_position=$4,content_key=$5,platform=$6,eligible=$7,reason=$8,pending_ms=pending_ms+$9,pending_weighted_ms=pending_weighted_ms+$10,weight_remainder=$11,channel_key=$12 WHERE id=$1`,
         [row.id,input.seq,now,valid?sample.position:null,valid?sample.contentKey:'',valid?sample.platform:row.platform,valid,reason,continuous?elapsed:0,weightedMs,remainder,channel]);
       await this.settle(c,now);

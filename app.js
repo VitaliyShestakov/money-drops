@@ -1,3 +1,4 @@
+import { liveBlockReason } from './toolbar.js';
 import { environment, setEnvironment, remote } from './client.js';
 import { BUILD_ENV } from './runtime-config.js';
 import { initialState, update, settle, isAuto, planInfo, rateMicro, SCENARIOS, MICRO, sessionTime, sessionMicro, sessionAmount, remoteCounterState } from './model.js';
@@ -105,6 +106,7 @@ function home() {
   const creator = viewing?.creator;
   const currentTitle = viewing?.title;
 
+  const nonLiveReason = liveBlockReason(viewing);
   const sessionStarted = backendMode ? state.armed : active;
   const playing = backendMode ? !!viewing?.playing : !['paused','offline'].includes(state.scenario);
   const visible = backendMode ? !!(viewing?.visible && viewing?.focused) : state.scenario !== 'hidden';
@@ -113,6 +115,7 @@ function home() {
   const paused = reason => ({ kind:'paused', title:'Пауза', reason, icon:'pause' });
   if (state.serverError) status = paused('Нет связи с сервером');
   else if (state.otherInstallation) status = paused('Сессия на другом устройстве');
+  else if (nonLiveReason) status = paused(nonLiveReason);
   else if (sessionStarted || !backendMode) {
     if (backendMode && !viewing) status = paused('Откройте Twitch');
     else if (!backendMode && state.scenario === 'offline') status = paused('Нет соединения');
@@ -124,7 +127,7 @@ function home() {
     else if (sessionStarted) status = paused('Подтверждаем просмотр');
   }
   const conditions = `<div class="conditions" aria-label="Условия просмотра"><span class="${playing ? '' : 'invalid'}">${icon('video')}${playing ? 'Видео идёт' : backendMode && !viewing ? 'Видео не найдено' : 'Видео на паузе'}</span><span class="${visible ? '' : 'invalid'}">${icon('eye')}${visible ? 'Вкладка активна' : 'Вкладка неактивна'}</span><span class="${audible ? '' : 'invalid'}">${icon('headphones')}${audible ? 'Звук включён' : backendMode && !viewing ? 'Звук не проверен' : 'Звук выключен'}</span></div>`;
-  const blocked = backendMode ? !!state.otherInstallation : !scenario.eligible;
+  const blocked = backendMode ? (!!state.otherInstallation || (!sessionStarted && !!nonLiveReason)) : !scenario.eligible;
 
   return `<section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true"><div class="status-summary"><span class="status-symbol">${icon(status.icon)}</span><strong class="status-title">${status.title}</strong><p class="session-caption status-reason">${status.reason}</p></div>${conditions}</section><section class="balance-card"><div class="balance-top"><span>Монеты просмотра</span><span class="small-badge">Тестовые</span></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> монет <span>сегодня</span></span><span class="wallet-caption">Копите на кейсы</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
   <div class="section-heading"><h2>Ваша сессия</h2></div>
@@ -313,7 +316,7 @@ async function refreshRemote() {
       }
     }
     const next = await remote('state');
-    const mediaChanged = ['playing','visible','focused','audible','seeking','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
+    const mediaChanged = ['live','playing','visible','focused','audible','seeking','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
     const important = state.channelMultiplier !== next.channelMultiplier || state.bonusChannel?.channel !== next.bonusChannel?.channel || mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);
     if (important) render();

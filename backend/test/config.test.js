@@ -25,7 +25,7 @@ test('API URLs cannot hide credentials, paths or non-HTTP schemes',()=>{
   for(const url of ['javascript:alert(1)','https://user:pass@api.example','https://api.example/v1','https://api.example?key=secret'])assert.throws(()=>publicApiUrl(url,true));
 });
 test('playback requires visible, focused, audible and progressing-capable video',()=>{
-  const sample={platform:'Twitch',contentKey:'/channel',playing:true,visible:true,focused:true,audible:true,seeking:false,position:12};
+  const sample={platform:'Twitch',live:true,contentKey:'/channel',playing:true,visible:true,focused:true,audible:true,seeking:false,position:12};
   assert.ok(eligibleSample(sample));
   for(const key of ['playing','visible','focused','audible'])assert.equal(eligibleSample({...sample,[key]:false}),false);
   assert.equal(eligibleSample({...sample,seeking:true}),false);

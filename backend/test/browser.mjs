@@ -156,7 +156,7 @@ try{
   await popup.close();popup=null;
   page=await connect();await page.viewport(1200,850);
   const url='https://www.twitch.tv/money_drops_test';
-  const html=`<!doctype html><html><head><title>Money Drops playback &lt;test&gt; - Twitch</title></head><body style="background:#17121f;color:white;font:18px system-ui"><h1>Isolated playback fixture</h1><video id="video" width="640" height="360" playsinline></video><canvas id="canvas" width="640" height="360" hidden></canvas><script>const c=document.querySelector('canvas'),ctx=c.getContext('2d'),v=document.querySelector('video');v.srcObject=c.captureStream(20);v.volume=1;v.muted=false;let t=0;setInterval(()=>{ctx.fillStyle='hsl('+t+++',50%,30%)';ctx.fillRect(0,0,640,360);ctx.fillStyle='white';ctx.font='30px sans-serif';ctx.fillText('Money Drops test '+t,40,180)},50);</script></body></html>`;
+  const html=`<!doctype html><html><head><title>Money Drops playback &lt;test&gt; - Twitch</title></head><body style="background:#17121f;color:white;font:18px system-ui"><h1>Isolated playback fixture</h1><div data-a-target="video-player"><video id="video" width="640" height="360" playsinline></video><span data-a-target="player-live-indicator">LIVE</span></div><canvas id="canvas" width="640" height="360" hidden></canvas><script>const c=document.querySelector('canvas'),ctx=c.getContext('2d'),v=document.querySelector('video');v.srcObject=c.captureStream(20);v.volume=1;v.muted=false;let t=0;setInterval(()=>{ctx.fillStyle='hsl('+t+++',50%,30%)';ctx.fillRect(0,0,640,360);ctx.fillStyle='white';ctx.font='30px sans-serif';ctx.fillText('Money Drops test '+t,40,180)},50);</script></body></html>`;
   page.on('Fetch.requestPaused',async event=>{
     try{await page.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}
   });
@@ -166,6 +166,18 @@ try{
   await until(async()=> (await snapshot()).sessionEarnedMicro>0 && (await snapshot()).running,'real content-script playback heartbeats earn server coins');
   check(true,'Content script → service worker → API → PostgreSQL accrual works with the popup closed');
   check((await snapshot()).serverRateMicro===150000000,'Free playback applies the server-owned channel multiplier');
+  // Keep the player moving while changing routes exactly as a Twitch SPA navigation does.
+  for(const path of ['/money_drops_test/clip/Example','/videos/123456']){
+    await page.evaluate('history.pushState(null, "", '+JSON.stringify(path)+')');
+    await until(async()=> (await snapshot()).reason==='not_live','server pauses accrual for '+path,5000);
+    const blockedBalance=(await snapshot()).balanceMicro;
+    await page.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+    await wait(800);
+    check((await snapshot()).balanceMicro===blockedBalance,'Playing video never earns on '+path);
+  }
+  await page.evaluate('history.pushState(null, "", "/money_drops_test");document.dispatchEvent(new Event("visibilitychange"))');
+  await until(async()=> (await snapshot()).running,'live earnings resume after returning to the channel',5000);
+
   // Exercise the toolbar popup while the underlying media tab keeps playing.
   const targets=await control.send('Target.getTargets',{filter:[{}]});
   const mediaTab=targets.targetInfos.find(t=>t.type==='tab'&&t.url===url);

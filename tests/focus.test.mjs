@@ -15,7 +15,7 @@ function fixture(){
   const connect=async(documentId='popup-document')=>{
     const port={name:'MD_POPUP_FOCUS',sender:{id:'extension',documentId,url:'chrome-extension://extension/popup.html'},onMessage:event(),onDisconnect:event()};await onConnect.emit(port);return port;
   };
-  return {enrich,connect,tab,window,contexts,setTime:value=>{now=value;}};
+  return {context,enrich,connect,tab,window,contexts,setTime:value=>{now=value;}};
 }
 test('native popup focus keeps its active media tab eligible when the owning window loses focus',async()=>{
   const f=fixture();assert.equal((await f.enrich()).focused,false);
@@ -52,4 +52,12 @@ test('accounting identifies the channel from Chrome tab URL rather than page-pro
 
 test('a tab navigating away from a supported site cannot keep its old playback proof eligible',async()=>{
   const f=fixture();f.tab.url='https://example.org/test_channel';assert.equal((await f.enrich()).playing,false);
+});
+
+test('public channel and config reads complete even while the account command queue is blocked',{timeout:1000},async()=>{
+  const f=fixture();vm.runInContext('chain=new Promise(()=>{});command=async message=>({action:message.action});',f.context);
+  for(const action of ['channels','config']){
+    const response=await new Promise(resolve=>f.context.chrome.runtime.onMessage.listeners[0]({type:'MD_COMMAND',action},{id:'extension',url:'chrome-extension://extension/popup.html'},resolve));
+    assert.equal(response.ok,true);assert.equal(response.value.action,action);
+  }
 });

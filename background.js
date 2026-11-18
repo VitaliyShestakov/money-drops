@@ -83,13 +83,14 @@ chrome.runtime.onConnect.addListener(port=>{
 chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).catch(()=>{});
 async function installation(){let value=(await chrome.storage.local.get(INSTALL))[INSTALL];if(!value){value=crypto.randomUUID();await chrome.storage.local.set({[INSTALL]:value});}return value;}
 async function request(path,body,method){
-  const auth=(await chrome.storage.local.get(AUTH))[AUTH];
+  const publicRead=path==='/v1/config'||path==='/v1/channels';
+  const auth=publicRead?null:(await chrome.storage.local.get(AUTH))[AUTH];
   let response;
   try{response=await fetch(API+path,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(8000)});}catch{toolbarConnectionLost();throw new Error(BUILD_ENV==='production'?'Сервер временно недоступен. Попробуйте позже.':'Backend недоступен. Запустите dev-стенд.');}
   const serverEnvironment=response.headers.get('X-Money-Drops-Environment');
   if((serverEnvironment&&serverEnvironment!==BUILD_ENV)||(BUILD_ENV==='production'&&!serverEnvironment)){toolbarConnectionLost();throw new Error('Окружение сервера не совпадает со сборкой расширения.');}
   const data=await response.json();
-  if(!response.ok){if(response.status>=500)toolbarConnectionLost();if(response.status===401)await chrome.storage.local.remove(AUTH);throw new Error(data.error||'Ошибка dev-сервера.');}
+  if(!response.ok){if(response.status>=500)toolbarConnectionLost();if(response.status===401&&auth)await chrome.storage.local.remove(AUTH);throw new Error(data.error||'Ошибка dev-сервера.');}
   if(path==='/v1/me'){toolbarState=data;toolbarOffline=false;void refreshToolbar();}
   return data;
 }
@@ -164,7 +165,12 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     chain=chain.catch(()=>{}).then(async()=>{if(revision===mediaRevision&&Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),receivedAt);}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
   }
   if(message.type==='MD_COMMAND'&&sender.url?.split('?')[0]===chrome.runtime.getURL('popup.html')){
-    chain=chain.catch(()=>{}).then(()=>command(message)).then(value=>respond({ok:true,value})).catch(error=>respond({ok:false,error:error.message}));return true;
+    // Public reads must stay responsive while a playback/account command waits.
+    const publicRead=message.action==='channels'||message.action==='config';
+    const result=publicRead?command(message):chain.catch(()=>{}).then(()=>command(message));
+    if(!publicRead)chain=result;
+    result.then(value=>respond({ok:true,value}),error=>respond({ok:false,error:error.message}));
+    return true;
   }
   return false;
 });

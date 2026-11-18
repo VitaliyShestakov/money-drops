@@ -12,7 +12,7 @@ const backendMode = await environment() !== 'demo';
 let serverConfig = {}, refreshing = false, refreshPending = false;
 let state, screen = 'home', writeQueue = Promise.resolve(), notificationTimer;
 let counterTimer;
-let channelData = null, channelLoading = false, channelError = '';
+let channelData = null, channelLoading = false, channelError = '', channelRetryAt = 0, channelFailures = 0;
 const factor = value => Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
 const baseRate = () => backendMode ? (state.serverBaseRateMicro ?? 0) : rateMicro(state) / planInfo(state).multiplier;
 const combinedMultiplier = () => backendMode ? (state.rewardMultiplier ?? planInfo(state).multiplier) : planInfo(state).multiplier;
@@ -140,21 +140,35 @@ function welcome() {
 }
 function channels() {
   const rows = channelData?.channels || [];
-  const content = channelLoading && !channelData ? '<div class="empty-state" role="status"><h2>Загружаем каналы…</h2></div>' : rows.length ? `<div class="bonus-channel-list">${rows.map(channel => `<a class="bonus-channel-card" href="${escape(channel.url)}" target="_blank" rel="noopener noreferrer"><span class="platform-icon">${icon('twitch')}</span><div class="bonus-channel-details"><strong>${escape(channel.displayName)}</strong><span>Twitch · ${escape(channel.channel)}</span><span class="bonus-channel-rate" data-multiplier="${channel.multiplier}">≈ ${rateMoney(channelRate(channel.multiplier))} монет/час</span></div><span class="bonus-channel-factor">×${factor(channel.multiplier)}</span>${icon('arrow')}</a>`).join('')}</div>` : `<div class="empty-state">${icon('twitch')}<h2>${channelError ? 'Не удалось загрузить' : 'Скоро здесь будут каналы'}</h2><p>${channelError ? 'Проверьте соединение и обновите список.' : backendMode ? 'Каналы с повышенной ставкой появятся здесь.' : 'Список загружается с сервера в Dev-режиме.'}</p></div>`;
-  return `<section class="channels-intro"><span class="eyebrow">СМОТРИТЕ С БОНУСОМ</span><h2>Знакомые стримы.<br><span>Ставка выше.</span></h2><p>У этих Twitch-каналов действует дополнительный коэффициент к ставке просмотра.</p></section><div class="section-heading"><h2>Каналы с повышенной ставкой</h2><button class="icon-button" data-action="reload-channels" aria-label="Обновить список каналов" ${channelLoading ? 'disabled' : ''}>${icon('refresh')}</button></div>${channelError && rows.length ? '<p class="field-error" role="alert">Не удалось обновить список. Показаны последние данные.</p>' : ''}${content}<div class="notice subdued-notice">${icon('bolt')}<p>${planInfo(state).multiplier === 2 ? 'У вас Буст ×2. Ставки в списке уже учитывают подписку.' : 'Канал ×1,5 и Буст ×2 дают итог ×3.'}</p></div><p class="plans-disclaimer">Скорость постоянная. Повышение действует при активном просмотре выбранного канала; условие участия — подтверждённый просмотр.</p>`;
+  const content = channelLoading && !channelData && !channelError ? '<div class="empty-state" role="status"><h2>Загружаем каналы…</h2></div>' : rows.length ? `<div class="bonus-channel-list">${rows.map(channel => `<a class="bonus-channel-card" href="${escape(channel.url)}" target="_blank" rel="noopener noreferrer"><span class="platform-icon">${icon('twitch')}</span><div class="bonus-channel-details"><strong>${escape(channel.displayName)}</strong><span>Twitch · ${escape(channel.channel)}</span><span class="bonus-channel-rate" data-multiplier="${channel.multiplier}">≈ ${rateMoney(channelRate(channel.multiplier))} монет/час</span></div><span class="bonus-channel-factor">×${factor(channel.multiplier)}</span>${icon('arrow')}</a>`).join('')}</div>` : `<div class="empty-state">${icon('twitch')}<h2>${channelError ? 'Не удалось загрузить' : 'Скоро здесь будут каналы'}</h2><p>${channelError ? escape(channelError) : backendMode ? 'Каналы с повышенной ставкой появятся здесь.' : 'Список загружается с сервера в Dev-режиме.'}</p></div>`;
+  return `<section class="channels-intro"><span class="eyebrow">СМОТРИТЕ С БОНУСОМ</span><h2>Знакомые стримы.<br><span>Ставка выше.</span></h2><p>У этих Twitch-каналов действует дополнительный коэффициент к ставке просмотра.</p></section><div class="section-heading"><h2>Каналы с повышенной ставкой</h2><button class="icon-button" data-action="reload-channels" aria-label="Обновить список каналов" ${channelLoading ? 'disabled' : ''}>${icon('refresh')}</button></div>${channelError && rows.length ? `<p class="field-error channel-error" role="status">${escape(channelError)} Последний загруженный список сохранён.</p>` : ''}${content}${channelError ? `<p class="channel-retry-note" role="status">${channelLoading ? 'Повторяем подключение…' : 'Повторим запрос автоматически. Можно обновить вручную.'}</p>` : ''}<div class="notice subdued-notice">${icon('bolt')}<p>${planInfo(state).multiplier === 2 ? 'У вас Буст ×2. Ставки в списке уже учитывают подписку.' : 'Канал ×1,5 и Буст ×2 дают итог ×3.'}</p></div><p class="plans-disclaimer">Скорость постоянная. Повышение действует при активном просмотре выбранного канала; условие участия — подтверждённый просмотр.</p>`;
 }
 function channelRate(multiplier) {
   return Math.floor((state.serverBaseRateMicro ?? channelData?.baseRateMicro ?? baseRate()) * planInfo(state).multiplier * Math.round(multiplier * 1000) / 1000);
 }
+function renderChannelList() {
+  if (screen !== 'channels' || state.auth !== 'ready') return;
+  const scrollTop = document.querySelector('.screen-channels')?.scrollTop || 0;
+  render(); document.querySelector('.screen-channels')?.scrollTo(0, scrollTop);
+}
 async function loadChannels() {
   if (channelLoading) return;
   if (!backendMode) { channelData = { channels: [] }; if (screen === 'channels') render(); return; }
-  channelLoading = true; channelError = '';
-  if (screen === 'channels') render();
-  try { channelData = await remote('channels'); }
-  catch (error) { channelError = error.message; }
-  finally { channelLoading = false; if (screen === 'channels' && state.auth === 'ready') render(); }
+  channelLoading = true;
+  renderChannelList();
+  try {
+    channelData = await remote('channels');
+    channelError = ''; channelFailures = 0; channelRetryAt = 0;
+  } catch (error) {
+    channelError = error.message || 'Не удалось связаться с сервером.';
+    channelFailures++;
+    channelRetryAt = Date.now() + Math.min(30_000, 2000 * 2 ** Math.min(channelFailures - 1, 4));
+  } finally { channelLoading = false; renderChannelList(); }
 }
+function refreshChannelsWhenDue() {
+  if (backendMode && channelError && screen === 'channels' && state?.auth === 'ready' && document.visibilityState === 'visible' && !channelLoading && Date.now() >= channelRetryAt) void loadChannels();
+}
+addEventListener('online', () => { channelRetryAt = 0; refreshChannelsWhenDue(); });
 function paintRates() {
   const node = document.querySelector('.current-rate-value');
   if (node) node.textContent = rateMoney(rateMicro(state));
@@ -327,6 +341,7 @@ setInterval(() => {
   document.querySelectorAll('.today-value').forEach(el => { el.textContent = money(state.todayMicro); });
   document.querySelectorAll('.timer').forEach(el => { el.textContent = sessionTime(state.elapsedMs); });
 
+  refreshChannelsWhenDue();
   if (backendMode && ++ticks % 2 === 0) refreshRemote();
   else if (!backendMode && (++ticks % 5 === 0 || previous !== state.running)) save();
 }, 1000);

@@ -40,3 +40,5 @@ button.demo-label{background:transparent;font-family:inherit}button.demo-label:h
 .coin-currency{color:#c8a6ff;font-size:27px}.coins-description{margin-top:18px}.screen-home .balance-amount{font-size:38px}.screen-home .today{font-size:9px}.session-details .current-rate{font-size:14px}.session-details .current-rate small{font-size:8px}.session-earned .session-counter{font-size:15px}.telegram-card .upgrade-symbol{background:#a874f21a}.screen-home .session-counter small{font-size:10px}
 
 .screen-home .balance-card .small-badge{font-size:7px;line-height:11px;padding:2px 5px}@media(max-height:540px){.screen-home .balance-card{height:96px}.screen-home .balance-amount{font-size:32px}}
+
+.channel-retry-note{color:#b9a4cf;font-size:9px;line-height:16px;text-align:center;margin:12px 0}.channel-error{line-height:16px;overflow-wrap:anywhere}.screen-channels .empty-state p{overflow-wrap:anywhere}

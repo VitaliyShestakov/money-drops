@@ -130,8 +130,23 @@ try{
   check(await miniPage.evaluate('document.querySelector("#modal").textContent.includes("Оплата ещё не подключена")'),'Mini App subscription controls cannot grant paid plans or charge money');
   check(miniPage.errors.length===0,'Mini App has no JavaScript exceptions during its case and inventory flow');
   await miniPage.close();miniPage=null;
+  await popup.send('Page.bringToFront');
+  const originalChannels=service.channels.bind(service);let channelFailure='Temporary channel list failure <test>';
+  service.channels=async(includeDisabled=false)=>{if(channelFailure&&!includeDisabled)throw Object.assign(new Error(channelFailure),{status:503});return originalChannels(includeDisabled);};
   await popup.evaluate('document.querySelector("[data-action=reload-channels]").click()');
-  await until(()=>popup.evaluate('!!document.querySelector(".bonus-channel-card")'),'server bonus channel list');
+  await until(()=>popup.evaluate('document.querySelector(".screen-channels").textContent.includes("Temporary channel list failure <test>")'),'channel failure explanation');
+  check(await popup.evaluate('!document.querySelector(".screen-channels test")'),'Channel request failures are shown as escaped text');
+  channelFailure='';
+  await until(()=>popup.evaluate('!!document.querySelector(".bonus-channel-card")'),'channel list automatically recovers',8000);
+  check(true,'A transient channel-list error automatically recovers without reopening the screen');
+  channelFailure='Another temporary channel list failure';
+  await popup.evaluate('document.querySelector("[data-action=reload-channels]").click()');
+  await until(()=>popup.evaluate('!!document.querySelector(".channel-error")'),'cached list marked stale');
+  check(await popup.evaluate('!!document.querySelector(".bonus-channel-card") && document.querySelector(".channel-error").textContent.includes("Another temporary channel list failure")'),'Failed refresh retains the last loaded list and explains the actual error');
+  channelFailure='';
+  await until(()=>popup.evaluate('!document.querySelector(".channel-error")'),'cached channel list recovers',8000);
+  service.channels=originalChannels;
+
   check(await popup.evaluate('document.querySelector(".bonus-channel-details strong").textContent === "Bonus <test>" && !document.querySelector(".bonus-channel-details test")'),'Bonus channel names render as text');
   check(await popup.evaluate('document.querySelector(".bonus-channel-card").href === "https://www.twitch.tv/money_drops_test" && document.querySelector(".bonus-channel-factor").textContent === "×1,5" && document.querySelector(".bonus-channel-rate").textContent.includes("150,00")'),'Channel list shows canonical link, multiplier and current Free rate');
   await popup.evaluate('document.querySelector("[data-screen=home]").click()');
@@ -288,7 +303,7 @@ try{
 }finally{
   clearInterval(ticker);
   if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();if(worker)worker.close();if(backgroundPage)await backgroundPage.close().catch(()=>{});if(idlePage)await idlePage.close().catch(()=>{});if(admin)await admin.close().catch(()=>{});if(miniPage)await miniPage.close().catch(()=>{});
-  await new Promise(resolve=>server.close(resolve));await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();
+  await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();
   await mkdir(join(root,'.qa'),{recursive:true});await writeFile(join(root,'.qa',reportPrefix+'-report.json'),JSON.stringify(report,null,2)+'\n');
   await rm(fixtureRoot,{recursive:true,force:true});
 }

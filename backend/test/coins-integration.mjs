@@ -57,6 +57,23 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
    assert.ok((await service.snapshot(viewer.ext)).balanceMicro>liveBalance);
    await service.stop(viewer.ext);
   });
+  await t.test('recent viewing activity records confirmed starts and explicit stops once',async()=>{
+   const distinct=await user();
+   assert.deepEqual((await service.snapshot(distinct.ext)).sessionEvents,[]);
+   const started=now;
+   const first=await service.start(distinct.ext);
+   assert.deepEqual(await service.start(distinct.ext),first);
+   assert.deepEqual((await service.snapshot(distinct.ext)).sessionEvents,[{kind:'started',at:started}]);
+   now+=1_000;
+   const stopped=now;
+   await service.stop(distinct.ext);
+   await service.stop(distinct.ext);
+   assert.deepEqual((await req('/v1/me',null,distinct.token)).body.sessionEvents,[{kind:'stopped',at:stopped},{kind:'started',at:started}]);
+   now+=1_000;
+   await service.start(distinct.ext);
+   assert.deepEqual((await service.snapshot(distinct.ext)).sessionEvents,[{kind:'started',at:now},{kind:'stopped',at:stopped}]);
+   await service.stop(distinct.ext);
+  });
   await t.test('mini sessions and extension sessions cannot call each other; preview codes are single-use',async()=>{
    assert.equal((await req('/v1/miniapp/state',null,viewer.token)).status,403);assert.equal((await req('/v1/me',null,viewer.miniToken)).status,403);
    const preview=await service.createPreview(viewer.ext.user_id);await service.consumePreview(preview.code);await assert.rejects(service.consumePreview(preview.code),/устарела/);

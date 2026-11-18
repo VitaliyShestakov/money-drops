@@ -67,6 +67,9 @@ UPDATE watch_sessions SET channel_key=lower(trim(both '/' from content_key))
 -- Coins are a separate economy. Legacy ruble balances and ledger stay archived.
 ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT 'extension' CHECK (scope IN ('extension','miniapp'));
 ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS economy_version integer NOT NULL DEFAULT 0;
+ALTER TABLE watch_sessions ADD COLUMN IF NOT EXISTS stopped_at bigint;
+CREATE INDEX IF NOT EXISTS coin_watch_sessions_user_date ON watch_sessions(user_id,created_at DESC,active DESC,id DESC)
+  WHERE economy_version=1 AND platform='Twitch';
 CREATE TABLE IF NOT EXISTS coin_accounts (
   user_id uuid PRIMARY KEY REFERENCES users(id),
   balance_micro bigint NOT NULL DEFAULT 0 CHECK (balance_micro >= 0)

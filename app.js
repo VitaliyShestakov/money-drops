@@ -35,6 +35,7 @@ const paths = {
   telegram: '<path d="m22 3-5 18-6-6-4 3 1-7z"/><path d="m8 11 9-5-6 9"/>',
   twitch: '<path d="M5 2H2v16h5v4l4-4h6l5-5V2H5Z"/><path d="M9 6v6M16 6v6"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/>',
+  trend: '<path d="m3 17 7-7 4 4 7-7m-6 0h6v6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   refresh: '<path d="M20 7a9 9 0 1 0 1 9M20 2v6h-6"/>'
 };
@@ -96,16 +97,35 @@ function header() {
 function nav() {
   return `<nav class="bottom-nav" aria-label="Основная навигация">${[['home', 'Главная'], ['channels', 'Каналы'], ['settings', 'Настройки']].map(([key, title]) => `<button data-screen="${key}" ${screen === key ? 'aria-current="page"' : ''}>${icon(key === 'channels' ? 'twitch' : key)}<span>${title}</span>${screen === key ? '<i></i>' : ''}</button>`).join('')}</nav>`;
 }
-function balance(cls = '') { return `<span class="balance-value ${cls}">${money(state.balanceMicro)}</span><span class="currency coin-currency">◈</span>`; }
+const eventTime = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const eventDateTime = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function sessionHistory() {
+  const today = new Date().toDateString();
+  const events = (state.sessionEvents ?? []).map(({ kind, at }) => {
+    const started = kind === 'started';
+    const date = new Date(at);
+    if (!Number.isFinite(date.getTime())) return '';
+    const label = date.toDateString() === today ? eventTime.format(date) : eventDateTime.format(date);
+    return `<li class="session-event" data-kind="${started ? 'started' : 'stopped'}">
+      <span class="session-event-icon">${icon(started ? 'play' : 'stop')}</span>
+      <span>${started ? 'Сессия начата' : 'Сессия остановлена'}</span>
+      <time datetime="${date.toISOString()}">${label}</time>
+    </li>`;
+  }).join('');
+  return `<section class="session-history" aria-labelledby="session-history-title">
+    <h2 id="session-history-title">История сессий</h2>
+    ${events ? `<ol>${events}</ol>` : '<p>Здесь появятся запуски и остановки.</p>'}
+  </section>`;
+}
+
 function sessionAutostart() {
   const available = isAuto(state);
+  const label = available ? 'Автозапуск' : 'Автозапуск доступен по подписке «Авто»';
   const attributes = available
     ? `data-action="toggle-auto" role="switch" aria-checked="${!!state.autoStart}"`
-    : 'data-action="autostart-plans" aria-haspopup="dialog" aria-label="Автозапуск по подписке «Авто»" aria-describedby="autostart-plan-hint"';
-  return `<button type="button" class="session-autostart ${available ? '' : 'is-locked'}" ${attributes}>
-    <span class="session-autostart-copy">Автозапуск
-      ${available ? '' : `<small id="autostart-plan-hint">«Авто» · ${PLANS.auto.price} ₽</small>`}
-    </span>
+    : 'data-action="autostart-plans" aria-haspopup="dialog"';
+  return `<button type="button" class="session-autostart" ${attributes} aria-label="${label}" title="${label}">
     <span class="session-autostart-track" aria-hidden="true"><span>${available ? '' : icon('lock')}</span></span>
   </button>`;
 }
@@ -122,7 +142,7 @@ function home() {
   const playing = backendMode ? !!viewing?.playing : !['paused','offline'].includes(state.scenario);
   const visible = backendMode ? !!(viewing?.visible && viewing?.focused) : state.scenario !== 'hidden';
   const audible = backendMode ? !!viewing?.audible : state.scenario !== 'muted';
-  let status = { kind: 'idle', title: 'Не запущено', reason: 'Нажмите «Начать заработок»' };
+  let status = { kind: 'idle', title: 'Не запущено', reason: 'Нажмите «Начать»' };
   const paused = reason => ({ kind: 'paused', title: 'Пауза', reason });
   if (state.serverError) status = { kind: 'error', title: 'Нет связи с сервером' };
   else if (state.otherInstallation) status = paused('Сессия на другом устройстве');
@@ -139,6 +159,9 @@ function home() {
   }
   const conditions = `<div class="conditions" aria-label="Условия просмотра"><span class="${playing ? '' : 'invalid'}">${icon('video')}${playing ? 'Видео идёт' : backendMode && !viewing ? 'Видео не найдено' : 'Видео на паузе'}</span><span class="${visible ? '' : 'invalid'}">${icon('eye')}${visible ? 'Вкладка активна' : 'Вкладка неактивна'}</span><span class="${audible ? '' : 'invalid'}">${icon('headphones')}${audible ? 'Звук включён' : backendMode && !viewing ? 'Звук не проверен' : 'Звук выключен'}</span></div>`;
   const blocked = backendMode ? (!!state.otherInstallation || (!sessionStarted && !!nonLiveReason)) : !scenario.eligible;
+  const multiplier = combinedMultiplier();
+  const boosted = multiplier > 1 && rateMicro(state) > baseRate();
+  const twitchTitle = currentTitle || (backendMode && !viewing ? 'Откройте прямой эфир' : scenario.title);
 
   return `
   <section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true">
@@ -151,14 +174,38 @@ function home() {
     </div>
     ${conditions}
   </section>
-  <section class="balance-card"><div class="balance-top"><span>Монеты просмотра</span><span class="small-badge">Тестовые</span></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> монет <span>сегодня</span></span><span class="wallet-caption">Копите на кейсы</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
-  <div class="section-heading"><h2>Ваша сессия</h2></div>
-  <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon">${icon('twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
-  <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ <span class="current-rate-value">${rateMoney(rateMicro(state))}</span> <small>монет/час</small>${combinedMultiplier() > 1 ? `<span class="rate-multiplier" title="Подписка ×${factor(planInfo(state).multiplier)} · канал ×${factor(state.channelMultiplier ?? 1)}">×${factor(combinedMultiplier())}</span>` : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>◈</small></strong></div></div>
-  <div class="session-actions">
-  <button class="primary-button session-button ${active ? 'running-button' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${blocked ? 'disabled' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionStarted ? 'Остановить' : 'Начать заработок'}${active ? '<span class="equalizer"><i></i><i></i><i></i></span>' : ''}</button>
-  ${sessionAutostart()}
-  </div>
+  <section class="watch-card ${active ? 'is-running' : ''}" aria-label="Баланс и сессия">
+    <div class="watch-stream">
+      <span class="platform-icon">${icon('twitch')}</span>
+      <div class="viewing-details">
+        <strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong>
+        <span class="viewing-tab" title="${escape(twitchTitle)}">${escape(twitchTitle)}</span>
+      </div>
+      <span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span>
+    </div>
+    <div class="watch-balance">
+      <div class="watch-balance-label">Монеты просмотра <span class="small-badge">Тестовые</span></div>
+      <div class="watch-balance-amount"><span class="balance-value">${money(state.balanceMicro)}</span><span class="watch-coin" aria-hidden="true"></span></div>
+      <div class="watch-delta">${icon('trend')}<span>+<span class="today-value">${money(state.todayMicro)}</span></span><span>сегодня</span></div>
+    </div>
+    <div class="watch-metrics">
+      <div class="watch-rate ${boosted ? 'is-boosted' : ''}">
+        <span class="metric-label">Ставка <button type="button" class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span>
+        <div class="watch-rate-value">
+          <strong><span class="current-rate-value">${rateMoney(rateMicro(state))}</span> <small>монет/час</small></strong>
+          ${boosted ? `<span class="rate-multiplier" title="Повышенная ставка · подписка ×${factor(planInfo(state).multiplier)} · канал ×${factor(state.channelMultiplier ?? 1)}" aria-label="Повышенная ставка ×${factor(multiplier)}">${icon('bolt')}×${factor(multiplier)}</span>` : ''}
+        </div>
+      </div>
+      <div class="watch-earned">
+        <span class="metric-label">За сессию</span>
+        <strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small aria-hidden="true">◈</small></strong>
+      </div>
+    </div>
+    <div class="session-actions">
+      <button class="primary-button session-button ${sessionStarted ? 'running-button' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${blocked ? 'disabled' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionStarted ? 'Остановить' : 'Начать'}</button>
+      ${sessionAutostart()}
+    </div>
+    ${sessionHistory()}
   </section>
   <button class="upgrade-card telegram-card" data-action="telegram"><span class="upgrade-symbol">${icon('telegram')}</span><span><strong>Кейсы и инвентарь — в Telegram</strong><span>Откройте Money Drops через бота</span></span>${icon('arrow')}</button>`;
 }
@@ -351,7 +398,8 @@ async function refreshRemote() {
     }
     const next = await remote('state');
     const mediaChanged = ['live','playing','visible','focused','audible','seeking','creator','title','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
-    const important = state.channelMultiplier !== next.channelMultiplier || state.bonusChannel?.channel !== next.bonusChannel?.channel || mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
+    const eventsChanged = JSON.stringify(state.sessionEvents ?? []) !== JSON.stringify(next.sessionEvents ?? []);
+    const important = eventsChanged || state.rewardMultiplier !== next.rewardMultiplier || state.channelMultiplier !== next.channelMultiplier || state.bonusChannel?.channel !== next.bonusChannel?.channel || mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
     applyRemote(next);
     if (important) render();
     else { paintRates(); if (!state.running) paintSessionCounter(false); }

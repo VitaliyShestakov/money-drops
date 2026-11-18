@@ -9,7 +9,7 @@ export const SCENARIOS={
 };
 export function initialState(now=Date.now()){
  return {version:2,currency:'WATCH_COIN',auth:'guest',channelSubscribed:false,plan:'free',planUntil:0,autoStart:true,scenario:'twitch',requested:false,running:false,
- balanceMicro:0,todayMicro:0,elapsedMs:0,sessionEarnedMicro:0,settledAt:now,carry:0,history:[],sessionId:null};
+ balanceMicro:0,todayMicro:0,elapsedMs:0,sessionEarnedMicro:0,settledAt:now,carry:0,history:[],sessionEvents:[],sessionId:null};
 }
 export function planInfo(state,now=Date.now()){return state.plan!=='free'&&state.planUntil>now?PLANS[state.plan]||PLANS.free:PLANS.free;}
 export function isAuto(state,now=Date.now()){return planInfo(state,now).automatic;}
@@ -27,8 +27,20 @@ export function update(state,action,now=Date.now()){
  case 'login':next.auth='channel';break;
  case 'join':next.channelSubscribed=true;break;
  case 'verify':if(next.channelSubscribed)next.auth='ready';break;
- case 'start':if(!next.running){next.sessionId=`session-${now}`;next.elapsedMs=0;next.sessionEarnedMicro=0;}next.requested=true;break;
- case 'stop':next.requested=false;if(isAuto(next,now))next.autoStart=false;break;
+ case 'start':
+   if(!next.running){
+     next.sessionId=`session-${now}`;
+     next.elapsedMs=0;
+     next.sessionEarnedMicro=0;
+     next.sessionEvents=[{kind:'started',at:now},...(next.sessionEvents||[])].slice(0,2);
+   }
+   next.requested=true;
+   break;
+ case 'stop':
+   if(next.running)next.sessionEvents=[{kind:'stopped',at:now},...(next.sessionEvents||[])].slice(0,2);
+   next.requested=false;
+   if(isAuto(next,now))next.autoStart=false;
+   break;
  case 'scenario':if(SCENARIOS[action.value]){next.scenario=action.value;if(!SCENARIOS[action.value].eligible)next.requested=false;}break;
  case 'autostart':next.autoStart=action.value;if(!action.value)next.requested=false;break;
  case 'reset':return initialState(now);

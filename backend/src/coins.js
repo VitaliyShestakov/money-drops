@@ -59,7 +59,12 @@ export class CoinsService extends Service{
   async accountSnapshot(c,auth){
       const now=this.now();await this.settle(c,now);
       const user=(await c.query('SELECT * FROM users WHERE id=$1',[auth.user_id])).rows[0];
-      const session=(await c.query("SELECT * FROM watch_sessions WHERE user_id=$1 AND economy_version=1 AND platform='Twitch' ORDER BY created_at DESC LIMIT 1",[auth.user_id])).rows[0];
+      const sessions=(await c.query("SELECT * FROM watch_sessions WHERE user_id=$1 AND economy_version=1 AND platform='Twitch' ORDER BY created_at DESC,active DESC,id DESC LIMIT 2",[auth.user_id])).rows;
+      const [session]=sessions;
+      const sessionEvents=sessions.flatMap(row=>{
+        const started={kind:'started',at:num(row.created_at)};
+        return row.stopped_at ? [{kind:'stopped',at:num(row.stopped_at)},started] : [started];
+      }).slice(0,2);
       const balance=(await c.query('SELECT balance_micro FROM coin_accounts WHERE user_id=$1',[auth.user_id])).rows[0];
       const history=(await c.query('SELECT * FROM coin_ledger WHERE user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100',[auth.user_id])).rows;
       const today=Date.parse(new Date(now+3*3_600_000).toISOString().slice(0,10)+'T00:00:00Z')-3*3_600_000;
@@ -72,7 +77,7 @@ export class CoinsService extends Service{
         running:!!(own&&session.active&&session.eligible&&session.reason==='playing'&&now-num(session.last_heartbeat)<=this.config.sessionTtlMs),reason:session?.reason||'waiting',
         elapsedMs:num(session?.elapsed_ms),sessionEarnedMicro:num(session?.earned_micro),settledAt:now,projectionUntil:now,carry:0,
         serverBaseRateMicro:BASE_COIN_RATE,serverRateMicro:BASE_COIN_RATE*plan.multiplier*(bonus?num(bonus.multiplier_milli):1000)/1000,planMultiplier:plan.multiplier,channelMultiplier,rewardMultiplier:plan.multiplier*channelMultiplier,
-        scenario:'twitch',channelKey:session?.channel_key||'',
+        scenario:'twitch',channelKey:session?.channel_key||'',sessionEvents,
         history:history.map(row=>({id:row.id,type:row.type,amountMicro:num(row.amount_micro),at:num(row.created_at)}))};
   }
   async start(auth){

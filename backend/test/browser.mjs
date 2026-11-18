@@ -50,7 +50,7 @@ try{
   const authKey=production?'money-drops-production-auth':'money-drops-dev-auth';
   await popup.evaluate(`chrome.storage.local.set({'money-drops-environment':${JSON.stringify(production?'demo':'development')},${JSON.stringify(authKey)}:${JSON.stringify(auth.token)}})`);
   await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
-  await until(()=>popup.evaluate('!!document.querySelector(".balance-card")'),'authenticated dev popup');
+  await until(()=>popup.evaluate('!!document.querySelector(".watch-balance")'),'authenticated dev popup');
   check(await popup.evaluate('document.querySelector(".balance-value").textContent === "0,00"'),label+' popup starts with server balance, never the local demo gift');
   check(await popup.evaluate('document.querySelector(".demo-label").textContent')===label,label+' environment is visibly labelled');
   if(production){
@@ -219,7 +219,7 @@ try{
   let nativeTarget;
   await until(async()=>{const targets=await control.send('Target.getTargets',{filter:[{}]});nativeTarget=targets.targetInfos.find(t=>t.type==='page'&&t.url===`chrome-extension://${installed.id}/popup.html`);return !!nativeTarget;},'native popup opens');
   popup=await connect(nativeTarget.targetId);
-  await until(()=>popup.evaluate('!!document.querySelector(".balance-card")'),'native popup authenticated');
+  await until(()=>popup.evaluate('!!document.querySelector(".watch-balance")'),'native popup authenticated');
   await until(()=>popup.evaluate('document.querySelector(".viewing-creator").textContent.includes("money_drops_test")'),'current streamer label');
   check(await popup.evaluate('document.querySelector(".viewing-creator").textContent === "Twitch · money_drops_test"'),'Native popup displays the current streamer');
   check(await popup.evaluate('document.querySelector(".app-content").firstElementChild.matches(".viewing-status")'),'Viewing status is the first block above the balance');

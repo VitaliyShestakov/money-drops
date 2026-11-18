@@ -198,7 +198,8 @@ export class Service {
   async stop(auth) {
     await this.db.transaction(async c=>{
       await this.settle(c);
-      await c.query('UPDATE watch_sessions SET active=false,eligible=false,pending_ms=0,pending_weighted_ms=0,reason=$3 WHERE user_id=$1 AND installation_id=$2 AND active',[auth.user_id,auth.installation_id,'stopped']);
+      await c.query(`UPDATE watch_sessions SET active=false,eligible=false,pending_ms=0,pending_weighted_ms=0,reason='stopped',
+        stopped_at=GREATEST(created_at,$3::bigint) WHERE user_id=$1 AND installation_id=$2 AND active`,[auth.user_id,auth.installation_id,this.now()]);
       await c.query('UPDATE users SET auto_start=false WHERE id=$1',[auth.user_id]);
     });
   }

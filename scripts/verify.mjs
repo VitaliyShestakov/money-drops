@@ -61,7 +61,7 @@ try {
   await browser.viewport(380, 580);
   await browser.media('dark');
   await browser.navigate(preview);
-  await eventually('!!document.querySelector(".welcome,.onboarding,.balance-card")');
+  await eventually('!!document.querySelector(".welcome,.onboarding,.watch-balance")');
   // Rasterize the repo-native SVG using Chrome, so the packaged icons need no external dependencies.
   const icons = await js(`(async () => {
     const img = new Image(); img.src = 'assets/icon.svg'; await img.decode();
@@ -69,7 +69,7 @@ try {
   })()`);
   for (const entry of icons) await writeFile(resolve(root, `assets/icon-${entry.size}.png`), Buffer.from(entry.data, 'base64'));
   check(icons.length === 4, 'Chrome rasterized four extension icons');
-  if (await js('!!document.querySelector(".balance-card")')) {
+  if (await js('!!document.querySelector(".watch-balance")')) {
     await click('[data-screen=settings]'); await click('[data-action=reset-confirm]'); await click('[data-modal=reset]');
   } else if (await js('!!document.querySelector(".onboarding")')) await click('[data-action=reset-login]');
   await eventually('!!document.querySelector("[data-action=login]")');
@@ -90,7 +90,7 @@ try {
   await click('[data-action=verify]');
   check(await js('document.querySelector("#notifications").textContent.includes("Сначала")'), 'Channel verification requires demo subscription');
   await click('[data-action=join]'); await click('[data-action=verify]');
-  await eventually('!!document.querySelector(".balance-card")');
+  await eventually('!!document.querySelector(".watch-balance")');
   await screenshot('02-home'); await layout('home/380');
   check(await js('document.querySelector(".balance-value").textContent === "0,00"'),'Fresh coin demo never imports archived rubles');
   check(await js('!document.querySelector("[data-screen=wallet], [data-screen=premium], [data-action=withdraw]")'),'Extension exposes only viewing, channels and settings');
@@ -101,6 +101,15 @@ try {
   check(await js('document.querySelector(".status-ok .status-title").textContent === "Начисления идут"'),'Healthy playback shows the green accrual status');
   check(await js('document.querySelectorAll(".status-ok .conditions > span").length === 3'),'The status shows all three viewing checks');
   await screenshot('03-coins-running');
+  check(await js('!!document.querySelector(".session-event[data-kind=started] time")'),'Starting records the session time');
+  check(await js('document.querySelector(".session-autostart[data-action=autostart-plans]").textContent.trim() === ""'),'Locked autostart is a single switch with an accessible name');
+  await click('.session-autostart');
+  check(await js('document.querySelector("#modal").open'),'Locked autostart explains the subscription');
+  await click('[data-modal=close]');
+  await click('[data-action=stop]');
+  check(await js('[...document.querySelectorAll(".session-event")].map(row=>row.dataset.kind).join(",")==="stopped,started" && document.querySelectorAll(".session-event time[datetime]").length===2'),'Stopping shows both timestamps in reverse chronological order');
+  await screenshot('03-session-history');
+  await click('[data-action=start]');
   await click('[data-screen=settings]');
   await js('document.querySelector("#scenario").value="muted";document.querySelector("#scenario").dispatchEvent(new Event("change",{bubbles:true}))');
   await click('[data-screen=home]');
@@ -129,21 +138,24 @@ try {
     check(!!installed.id, 'Manifest V3 extension loaded in isolated Chrome profile');
     await browser.navigate(`chrome-extension://${installed.id}/popup.html?mode=demo`);
     await js('chrome.storage.local.set({"money-drops-environment":"demo"})');
-    await eventually('!!document.querySelector(".balance-card,.welcome,.onboarding")');
-    if (await js('!!document.querySelector(".balance-card")')) {
+    await eventually('!!document.querySelector(".watch-balance,.welcome,.onboarding")');
+    if (await js('!!document.querySelector(".watch-balance")')) {
       await click('[data-screen=settings]'); await click('[data-action=reset-confirm]'); await click('[data-modal=reset]');
     } else if (await js('!!document.querySelector(".onboarding")')) await click('[data-action=reset-login]');
     await eventually('!!document.querySelector("[data-action=login]")');
     check(await js('typeof chrome.storage.local.get === "function" && !document.documentElement.dataset.preview'), 'Actual extension origin and chrome.storage are active');
     await click('[data-action=login]'); await click('[data-action=join]'); await click('[data-action=verify]');
-    await eventually('!!document.querySelector(".balance-card")');
+    await eventually('!!document.querySelector(".watch-balance")');
     await click('[data-action=start]');
     await eventually('!!document.querySelector(".is-running")');
+    await click('[data-action=stop]'); await click('[data-action=start]');
+    await eventually('!!document.querySelector(".is-running") && document.querySelectorAll(".session-event").length === 2');
     await screenshot('10-extension-home'); await layout('extension/380');
     await browser.navigate(`chrome-extension://${installed.id}/popup.html?mode=demo`);
     await eventually('!!document.querySelector(".is-running")');
     const stored = await js(`chrome.storage.local.get(${JSON.stringify(key)}).then(v=>v[${JSON.stringify(key)}])`);
     check(stored.auth === 'ready' && stored.running, 'Actual extension storage preserves account and session across popup document reload');
+    check(await js('document.querySelectorAll(".session-event time").length === 2'),'Recent activity survives closing and reopening the popup');
     const tab = await control.send('Target.createTarget', { url: preview });
     try {
       const window = await control.send('Browser.getWindowForTarget', { targetId: tab.targetId });
@@ -165,14 +177,14 @@ try {
         let geometry;
         const readyDeadline = Date.now() + 5000;
         do {
-          geometry = await actualPopup.evaluate('({width:innerWidth,height:innerHeight,ready:!!document.querySelector(".balance-card"),appHeight:document.querySelector("#app").getBoundingClientRect().height,navBottom:document.querySelector(".bottom-nav")?.getBoundingClientRect().bottom})');
+          geometry = await actualPopup.evaluate('({width:innerWidth,height:innerHeight,ready:!!document.querySelector(".watch-balance"),appHeight:document.querySelector("#app").getBoundingClientRect().height,navBottom:document.querySelector(".bottom-nav")?.getBoundingClientRect().bottom})');
           if (geometry.ready && geometry.width === 380 && geometry.height === 580) break;
           await new Promise(resolve => setTimeout(resolve, 80));
         } while (Date.now() < readyDeadline);
         report.extension.popupGeometry = geometry;
         await actualPopup.screenshot(resolve(root, '.qa/11-toolbar-popup.png'));
         check(geometry.width === 380 && geometry.height <= 580 && geometry.height >= 400 && geometry.ready && geometry.navBottom <= geometry.height && geometry.appHeight <= geometry.height, 'Native toolbar popup has correct width and fits available height with visible navigation');
-        check(await actualPopup.evaluate('document.querySelector(".balance-bottom").getBoundingClientRect().bottom <= document.querySelector(".balance-card").getBoundingClientRect().bottom - 4'),'Compact native balance card keeps its daily earnings visible');
+        check(await actualPopup.evaluate('document.querySelector(".watch-delta").getBoundingClientRect().bottom <= document.querySelector(".watch-balance").getBoundingClientRect().bottom - 4'),'Compact native balance card keeps its daily earnings visible');
         check(await actualPopup.evaluate('[...document.querySelectorAll(".viewing-status .conditions > span")].filter(check => check.getClientRects().length > 0).length === 3'),'All viewing checks stay visible in the native popup');
         check(await actualPopup.evaluate('document.querySelector(".screen-home").scrollHeight <= document.querySelector(".screen-home").clientHeight + 1'),'The native home screen fits with all viewing checks visible');
         report.screenshots.push('11-toolbar-popup.png');

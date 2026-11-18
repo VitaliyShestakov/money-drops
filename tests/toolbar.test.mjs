@@ -26,8 +26,8 @@ test('toolbar clears on logout or stop, separates demo, and reports connection e
 });
 
 const bonus={...active,state:{...active.state,channelKey:'stariy_bog',channelMultiplier:1.5,serverRateMicro:150000000},media:{...active.media,contentKey:'/stariy_bog'}};
-test('bonus streamer gets a gold enhanced check on violet with the actual factor and rate',()=>{
-  const view=toolbarBadge(bonus);assert.equal(view.text,'✓+');assert.equal(view.color,'#6d28d9');assert.equal(view.textColor,'#ffe29a');assert.match(view.title,/Бонусный канал ×1,5/);assert.match(view.title,/150 монет\/час/);assert.match(view.title,/12,48 монет/);
+test('bonus streamer gets a light four-point mark on plum with the actual factor and rate',()=>{
+  const view=toolbarBadge(bonus);assert.equal(view.text,'✦');assert.equal(view.color,'#503079');assert.equal(view.textColor,'#f0dcff');assert.match(view.title,/Бонусный канал ×1,5/);assert.match(view.title,/150 монет\/час/);assert.match(view.title,/12,48 монет/);
   const combined=toolbarBadge({...bonus,state:{...bonus.state,plan:'boost',rewardMultiplier:3,serverRateMicro:300000000}});assert.match(combined.title,/канал ×1,5/);assert.match(combined.title,/300 монет\/час/);
 });
 test('paid Boost alone and a stale channel identity never masquerade as a bonus streamer',()=>{
@@ -36,7 +36,7 @@ test('paid Boost alone and a stale channel identity never masquerade as a bonus 
   assert.equal(toolbarBadge({...bonus,state:{...bonus.state,channelKey:''}}).text,'✓');
   assert.equal(toolbarBadge({...bonus,state:{...bonus.state,channelMultiplier:1}}).text,'✓');
 });
-test('pause, stale proof, errors, demo and logout always override the enhanced bonus check',()=>{
+test('pause, stale proof, errors, demo and logout always override the bonus mark',()=>{
   assert.equal(toolbarBadge({...bonus,now:115000}).text,'II');
   assert.equal(toolbarBadge({...bonus,media:{...bonus.media,audible:false}}).text,'II');
   assert.equal(toolbarBadge({...bonus,offline:true}).text,'!');

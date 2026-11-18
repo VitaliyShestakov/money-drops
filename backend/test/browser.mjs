@@ -223,8 +223,8 @@ try{
   await until(()=>popup.evaluate('document.querySelector(".viewing-creator").textContent.includes("money_drops_test")'),'current streamer label');
   check(await popup.evaluate('document.querySelector(".viewing-creator").textContent === "Twitch · money_drops_test"'),'Native popup displays the current streamer');
   check(await popup.evaluate('document.querySelector(".app-content").firstElementChild.matches(".viewing-status")'),'Viewing status is the first block above the balance');
-  await until(()=>popup.evaluate('document.querySelector(".status-title").textContent === "Всё ок"'),'clear healthy status');
-  check(true,'Confirmed active playback explicitly says everything is OK');
+  await until(()=>popup.evaluate('document.querySelector(".status-ok .status-title")?.textContent === "Начисления идут"'),'clear healthy status');
+  check(true,'Confirmed active playback shows the green accrual status');
   check(await popup.evaluate('document.querySelector(".rate-multiplier").textContent === "×1,5" && document.querySelector(".current-rate-value").textContent === "150,00"'),'Native popup shows the active channel bonus next to its rate');
   check(await popup.evaluate('document.querySelector(".viewing-tab").textContent === "Money Drops playback <test> - Twitch" && !document.querySelector(".viewing-tab test")'),'Current tab title renders as text without interpreting page markup');
   await popup.evaluate('globalThis.originalRequestAnimationFrame=requestAnimationFrame;window.requestAnimationFrame=()=>0;');
@@ -250,7 +250,7 @@ try{
   await page.evaluate('document.querySelector("video").pause()');
   await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".viewing-status").textContent.includes("Видео на паузе")'),'paused native popup');
   await until(async()=>await badge()==='II','paused badge');check(true,'Toolbar badge switches to pause when the video pauses');
-  check(await popup.evaluate('!!document.querySelector(".status-paused .status-symbol") && document.querySelector(".status-reason").textContent === "Видео на паузе"'),'Top status explains the video pause with a pause icon');
+  check(await popup.evaluate('!!document.querySelector(".status-paused .status-dot") && document.querySelector(".status-reason").textContent === "Видео на паузе"'),'Top status explains the video pause with an amber indicator');
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalTabGet=chrome.tabs.get;chrome.tabs.get=async(...args)=>({...await originalTabGet(...args),active:false});'});
   await until(()=>popup.evaluate('document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'inactive condition updates while already paused');
   check(true,'Popup refreshes tab activity even when the session remains paused');

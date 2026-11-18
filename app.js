@@ -26,7 +26,6 @@ const paths = {
   settings: '<path d="m9 3-1 3-3 1v3l-2 2 2 2v3l3 1 1 3h6l1-3 3-1v-3l2-2-2-2V7l-3-1-1-3z"/><circle cx="12" cy="12" r="3"/>',
   arrow: '<path d="M7 17 17 7M7 7h10v10"/>', back: '<path d="m14 5-7 7 7 7M7 12h13"/>',
   chevron: '<path d="m9 5 7 7-7 7"/>', check: '<path d="m5 12 4 4L19 6"/>',
-  pause: '<path d="M8 5v14M16 5v14"/>',
   play: '<path d="m8 4 12 8-12 8z"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   bolt: '<path d="m14 2-3 8h8L9 22l2-9H4z"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
@@ -123,25 +122,36 @@ function home() {
   const playing = backendMode ? !!viewing?.playing : !['paused','offline'].includes(state.scenario);
   const visible = backendMode ? !!(viewing?.visible && viewing?.focused) : state.scenario !== 'hidden';
   const audible = backendMode ? !!viewing?.audible : state.scenario !== 'muted';
-  let status = { kind:'idle', title:'Не запущено', reason:'Нажмите «Начать заработок»', icon:'play' };
-  const paused = reason => ({ kind:'paused', title:'Пауза', reason, icon:'pause' });
-  if (state.serverError) status = paused('Нет связи с сервером');
+  let status = { kind: 'idle', title: 'Не запущено', reason: 'Нажмите «Начать заработок»' };
+  const paused = reason => ({ kind: 'paused', title: 'Пауза', reason });
+  if (state.serverError) status = { kind: 'error', title: 'Нет связи с сервером' };
   else if (state.otherInstallation) status = paused('Сессия на другом устройстве');
   else if (nonLiveReason) status = paused(nonLiveReason);
   else if (sessionStarted || !backendMode) {
     if (backendMode && !viewing) status = paused('Откройте Twitch');
-    else if (!backendMode && state.scenario === 'offline') status = paused('Нет соединения');
+    else if (!backendMode && state.scenario === 'offline') status = { kind: 'error', title: 'Нет соединения' };
     else if (!playing) status = paused('Видео на паузе');
     else if (!visible) status = paused('Вкладка неактивна');
     else if (!audible) status = paused('Выключен звук');
     else if (viewing?.seeking) status = paused('Перемотка видео');
-    else if (active) status = { kind:'ok', title:'Всё ок', reason:'Начисления идут', icon:'check' };
+    else if (active) status = { kind: 'ok', title: 'Начисления идут' };
     else if (sessionStarted) status = paused('Подтверждаем просмотр');
   }
   const conditions = `<div class="conditions" aria-label="Условия просмотра"><span class="${playing ? '' : 'invalid'}">${icon('video')}${playing ? 'Видео идёт' : backendMode && !viewing ? 'Видео не найдено' : 'Видео на паузе'}</span><span class="${visible ? '' : 'invalid'}">${icon('eye')}${visible ? 'Вкладка активна' : 'Вкладка неактивна'}</span><span class="${audible ? '' : 'invalid'}">${icon('headphones')}${audible ? 'Звук включён' : backendMode && !viewing ? 'Звук не проверен' : 'Звук выключен'}</span></div>`;
   const blocked = backendMode ? (!!state.otherInstallation || (!sessionStarted && !!nonLiveReason)) : !scenario.eligible;
 
-  return `<section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true"><div class="status-summary"><span class="status-symbol">${icon(status.icon)}</span><strong class="status-title">${status.title}</strong><p class="session-caption status-reason">${status.reason}</p></div>${conditions}</section><section class="balance-card"><div class="balance-top"><span>Монеты просмотра</span><span class="small-badge">Тестовые</span></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> монет <span>сегодня</span></span><span class="wallet-caption">Копите на кейсы</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
+  return `
+  <section class="viewing-status status-${status.kind}" role="status" aria-live="polite" aria-atomic="true">
+    <div class="status-summary">
+      <span class="status-dot" aria-hidden="true"></span>
+      <div class="status-copy">
+        <strong class="status-title">${status.title}</strong>
+        ${status.reason ? `<span class="status-reason">${status.reason}</span>` : ''}
+      </div>
+    </div>
+    ${conditions}
+  </section>
+  <section class="balance-card"><div class="balance-top"><span>Монеты просмотра</span><span class="small-badge">Тестовые</span></div><div class="balance-amount">${balance()}</div><div class="balance-bottom"><span class="today"><span class="trend-arrow">↗</span> +<span class="today-value">${money(state.todayMicro)}</span> монет <span>сегодня</span></span><span class="wallet-caption">Копите на кейсы</span></div><div class="balance-decoration" aria-hidden="true"></div></section>
   <div class="section-heading"><h2>Ваша сессия</h2></div>
   <section class="session-card ${active ? 'is-running' : ''}"><div class="session-platform"><span class="platform-icon">${icon('twitch')}</span><div class="viewing-details"><strong class="viewing-creator" title="${escape(creator || currentPlatform)}">${escape(currentPlatform)}${creator ? ` · ${escape(creator)}` : ''}</strong><span class="viewing-tab" title="${escape(viewing?.pageUrl || '')}">${currentTitle ? escape(currentTitle) : active ? scenario.title : backendMode ? (state.reason === 'muted' ? 'Звук выключен' : state.reason === 'paused' ? 'Видео на паузе' : 'Ожидаем активный просмотр') : 'Демонстрация просмотра'}</span></div><span class="timer" aria-label="Время сессии">${sessionTime(state.elapsedMs)}</span></div>
   <div class="session-details"><div><span class="metric-label">Ставка сейчас <button class="inline-info" data-action="rate-info" aria-label="Как рассчитывается ставка">${icon('info')}</button></span><strong class="current-rate">≈ <span class="current-rate-value">${rateMoney(rateMicro(state))}</span> <small>монет/час</small>${combinedMultiplier() > 1 ? `<span class="rate-multiplier" title="Подписка ×${factor(planInfo(state).multiplier)} · канал ×${factor(state.channelMultiplier ?? 1)}">×${factor(combinedMultiplier())}</span>` : ''}</strong></div><div class="session-earned"><span class="metric-label">За сессию</span><strong class="session-counter"><span class="session-number" aria-hidden="true"></span><span class="session-value-a11y"></span><small>◈</small></strong></div></div>

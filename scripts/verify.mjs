@@ -98,13 +98,19 @@ try {
   await click('[data-action=start]');await eventually('!!document.querySelector(".is-running")');
   await new Promise(r=>setTimeout(r,1200));
   check(await js('Number(document.querySelector(".session-number").dataset.value.replace(",","."))>0'),'Coin session counter advances');
-  check(await js('document.querySelector(".status-title").textContent === "Всё ок"'),'Healthy playback has an explicit status');
+  check(await js('document.querySelector(".status-ok .status-title").textContent === "Начисления идут"'),'Healthy playback shows the green accrual status');
+  check(await js('document.querySelectorAll(".status-ok .conditions > span").length === 3'),'The status shows all three viewing checks');
   await screenshot('03-coins-running');
   await click('[data-screen=settings]');
   await js('document.querySelector("#scenario").value="muted";document.querySelector("#scenario").dispatchEvent(new Event("change",{bubbles:true}))');
   await click('[data-screen=home]');
-  check(await js('document.querySelector(".status-title").textContent === "Пауза" && document.querySelector(".status-reason").textContent.includes("звук")'),'Muted viewing explains why coin accrual pauses');
+  check(await js('document.querySelector(".status-paused .status-title").textContent === "Пауза" && document.querySelector(".status-reason").textContent.includes("звук")'),'Muted viewing shows the amber pause reason');
   await screenshot('04-coins-paused');
+  await click('[data-screen=settings]');
+  await js('document.querySelector("#scenario").value="offline";document.querySelector("#scenario").dispatchEvent(new Event("change",{bubbles:true}))');
+  await click('[data-screen=home]');
+  check(await js('document.querySelector(".status-error .status-title").textContent === "Нет соединения"'),'A lost connection shows a red error status');
+  await screenshot('04-coins-offline');
   for(const width of [380,320]){
     await browser.viewport(width,580);
     for(const view of ['home','channels','settings']){await click(`[data-screen=${view}]`);await layout(`${view}/${width}`);}
@@ -167,6 +173,8 @@ try {
         await actualPopup.screenshot(resolve(root, '.qa/11-toolbar-popup.png'));
         check(geometry.width === 380 && geometry.height <= 580 && geometry.height >= 400 && geometry.ready && geometry.navBottom <= geometry.height && geometry.appHeight <= geometry.height, 'Native toolbar popup has correct width and fits available height with visible navigation');
         check(await actualPopup.evaluate('document.querySelector(".balance-bottom").getBoundingClientRect().bottom <= document.querySelector(".balance-card").getBoundingClientRect().bottom - 4'),'Compact native balance card keeps its daily earnings visible');
+        check(await actualPopup.evaluate('[...document.querySelectorAll(".viewing-status .conditions > span")].filter(check => check.getClientRects().length > 0).length === 3'),'All viewing checks stay visible in the native popup');
+        check(await actualPopup.evaluate('document.querySelector(".screen-home").scrollHeight <= document.querySelector(".screen-home").clientHeight + 1'),'The native home screen fits with all viewing checks visible');
         report.screenshots.push('11-toolbar-popup.png');
         report.extension.toolbarAction = 'tested';
         report.extension.popupGeometry = geometry;

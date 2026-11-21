@@ -17,14 +17,14 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
  const grant=async user=>service.grantCoins({userId:user.ext.user_id,coins:1000,requestKey:randomUUID()});
  let serial=100000;
  async function user(){const login=await service.devLogin(randomUUID(),String(++serial)),ext=await service.auth(login.token),preview=await service.createPreview(ext.user_id),miniLogin=await service.consumePreview(preview.code),mini=await service.auth(miniLogin.token,'miniapp');return {ext,mini,token:login.token,miniToken:miniLogin.token};}
- async function beat(extra={}){return service.heartbeat(viewer.ext,{id:session,seq:++seq,sample:{platform:'Twitch',live:true,contentKey:'/stariy_bog',playing:true,visible:true,focused:true,audible:true,seeking:false,position,...extra}});}
+ async function beat(extra={}){return service.heartbeat(viewer.ext,{id:session,seq:++seq,sample:{platform:'Twitch',twitchAuthenticated:true,live:true,contentKey:'/stariy_bog',playing:true,visible:true,focused:true,audible:true,seeking:false,position,...extra}});}
  try{
   await t.test('legacy rubles stay archived; watch coins start at zero and use fixed multiplied rates',async()=>{
    viewer=await user();await db.query('UPDATE users SET balance_micro=12480000 WHERE id=$1',[viewer.ext.user_id]);
    const legacy=randomUUID();await db.query('INSERT INTO watch_sessions(id,user_id,installation_id,created_at,earned_micro) VALUES($1,$2,$3,$4,9999999)',[legacy,viewer.ext.user_id,viewer.ext.installation_id,now]);
    assert.equal((await service.snapshot(viewer.ext)).balanceMicro,0);session=(await service.start(viewer.ext)).id;assert.equal((await db.query('SELECT active FROM watch_sessions WHERE id=$1',[legacy])).rows[0].active,false);
    await beat();now+=5000;position+=5;await beat();let state=await service.snapshot(viewer.ext);assert.equal(state.balanceMicro,138888);assert.equal(state.serverRateMicro,100*COIN);
-   await service.saveChannel({channel:'stariy_bog',multiplier:1.5,enabled:true});await service.grantPlan(viewer.ext.user_id,'boost');await beat();now+=5000;position+=5;await beat();state=await service.snapshot(viewer.ext);assert.equal(state.serverRateMicro,300*COIN);assert.equal(state.channelKey,'stariy_bog');assert.equal(state.balanceMicro,555555);
+   await service.saveChannel({channel:'stariy_bog',multiplier:1.5,enabled:true});await service.grantPlan(viewer.ext.user_id,'boost');await beat();now+=5000;position+=5;await beat();state=await service.snapshot(viewer.ext);assert.equal(state.serverRateMicro,300*COIN);assert.equal(state.channelKey,'stariy_bog');assert.equal(state.balanceMicro,555555);assert.equal(state.sessions[0].earnedMicro,state.sessionEarnedMicro);assert.equal(state.sessions[0].elapsedMs,state.elapsedMs);assert.equal(state.sessions[0].active,true);
    await service.saveChannel({channel:'stariy_bog',multiplier:1.14,enabled:true});assert.equal((await service.snapshot(viewer.ext)).serverRateMicro,228*COIN,'decimal bonus coefficients expose exact integer microcoin rates');await service.saveChannel({channel:'stariy_bog',multiplier:1.5,enabled:true});
    const duplicate=await service.heartbeat(viewer.ext,{id:session,seq,sample:{}});assert.equal(duplicate.duplicate,true);assert.equal((await service.snapshot(viewer.ext)).balanceMicro,state.balanceMicro);
    await beat({audible:false});now+=5000;position+=5;await beat({audible:false});assert.equal((await service.snapshot(viewer.ext)).balanceMicro,state.balanceMicro);
@@ -57,6 +57,21 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
    assert.ok((await service.snapshot(viewer.ext)).balanceMicro>liveBalance);
    await service.stop(viewer.ext);
   });
+  await t.test('guest and unknown Twitch sessions never earn; login resumes without crediting the guest interval',async()=>{
+   session=(await service.start(viewer.ext)).id;
+   const tick=async(extra)=>{now+=5000;position+=5;return beat(extra);};
+   await tick({});await tick({});
+   const balance=(await service.snapshot(viewer.ext)).balanceMicro;
+   for(const twitchAuthenticated of [false,undefined,'true']){
+    assert.equal((await tick({twitchAuthenticated})).eligible,false);
+    assert.equal((await tick({twitchAuthenticated})).eligible,false);
+    const state=await service.snapshot(viewer.ext);
+    assert.equal(state.reason,'twitch_auth_required');assert.equal(state.running,false);assert.equal(state.balanceMicro,balance);
+   }
+   assert.equal((await tick({})).eligible,false);assert.equal((await service.snapshot(viewer.ext)).balanceMicro,balance);
+   assert.equal((await tick({})).eligible,true);assert.ok((await service.snapshot(viewer.ext)).balanceMicro>balance);
+   await service.stop(viewer.ext);
+  });
   await t.test('recent viewing activity records confirmed starts and explicit stops once',async()=>{
    const distinct=await user();
    assert.deepEqual((await service.snapshot(distinct.ext)).sessionEvents,[]);
@@ -69,10 +84,89 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
    await service.stop(distinct.ext);
    await service.stop(distinct.ext);
    assert.deepEqual((await req('/v1/me',null,distinct.token)).body.sessionEvents,[{kind:'stopped',at:stopped},{kind:'started',at:started}]);
+   const records=(await service.snapshot(distinct.ext)).sessions;
+   assert.equal(records.length,1);assert.equal(records[0].id,first.id);
+   assert.equal(records[0].startedAt,started);assert.equal(records[0].endedAt,stopped);
+   assert.equal(records[0].active,false);assert.equal(records[0].earnedMicro,0);
+   assert.equal((await service.snapshot(viewer.ext)).sessions.some(row=>row.id===first.id),false);
+
    now+=1_000;
    await service.start(distinct.ext);
    assert.deepEqual((await service.snapshot(distinct.ext)).sessionEvents,[{kind:'started',at:now},{kind:'stopped',at:stopped}]);
    await service.stop(distinct.ext);
+  });
+  await t.test('session history filters and paginates every confirmed session of the authenticated viewer', async () => {
+   const account = await user();
+   await db.query(`INSERT INTO watch_sessions(id,user_id,installation_id,created_at,stopped_at,active,economy_version,channel_key,elapsed_ms,earned_micro)
+     SELECT gen_random_uuid(),$1,$2,$3::bigint-i*1000,$3::bigint-i*1000+500,false,1,
+       CASE WHEN i=107 THEN 'history_tail' ELSE 'history_channel' END,3600,CASE WHEN i%2=0 THEN 150000 ELSE 100000 END
+     FROM generate_series(1,107) AS i`, [account.ext.user_id, account.ext.installation_id, now]);
+   const running = await service.start(account.ext);
+   assert.equal((await service.snapshot(account.ext)).sessions.length, 100);
+   let after = '', seen = new Set();
+   do {
+    const { status, body } = await req('/v1/sessions/history?sort=rate'+(after ? '&after='+encodeURIComponent(after) : ''), null, account.token);
+    assert.equal(status, 200);
+    assert.ok(body.sessions.length > 0 && body.sessions.length <= 30);
+    for (const row of body.sessions) {
+     assert.equal(row.active, false);
+     assert.notEqual(row.id, running.id);
+     assert.ok([100*COIN, 150*COIN].includes(row.rateMicro));
+     assert.ok(!seen.has(row.id));
+     seen.add(row.id);
+    }
+    after = body.nextCursor;
+   } while (after);
+   assert.equal(seen.size, 107);
+   const match = await req('/v1/sessions/history?q=%40HISTORY_TAIL&rate=base&from='+(now-108000)+'&to='+(now-106000), null, account.token);
+   assert.deepEqual(match.body.sessions.map(row => row.channel), ['history_tail']);
+   assert.equal((await req('/v1/sessions/history?q=history_tail&rate=boosted', null, account.token)).body.sessions.length, 0);
+   assert.equal((await req('/v1/sessions/history?q=history_tail', null, viewer.token)).body.sessions.length, 0);
+   assert.equal((await req('/v1/sessions/history?after=invalid', null, account.token)).status, 400);
+   assert.equal((await req('/v1/sessions/history', null, account.miniToken)).status, 403);
+   await service.stop(account.ext);
+  });
+  await t.test('rapid restarts preserve short verified intervals and ignore a stop for an older session',async()=>{
+   const account=await user();
+   let balance=0, previousId;
+   for(const duration of [3600,4100,3900,4500]){
+    const {id}=await service.start(account.ext);
+    assert.deepEqual(await service.start(account.ext),{id});
+    if(previousId){
+     assert.equal((await req('/v1/sessions/stop',{id:previousId},account.token)).status,200);
+     assert.equal((await service.snapshot(account.ext)).sessionId,id);
+     assert.equal((await service.snapshot(account.ext)).armed,true);
+    }
+    const sample={platform:'Twitch',contentKey:'/rapid_test',twitchAuthenticated:true,live:true,playing:true,visible:true,focused:true,audible:true,seeking:false,position:20};
+    await service.heartbeat(account.ext,{id,seq:1,sample});
+    now+=duration;
+    const final={id,seq:2,sample:{...sample,position:20+duration/1000}};
+    assert.equal((await service.heartbeat(account.ext,final)).eligible,true);
+    assert.equal((await service.heartbeat(account.ext,final)).duplicate,true);
+    assert.equal((await req('/v1/sessions/stop',{id},account.token)).status,200);
+    const earned=Math.floor(duration*100*COIN/3_600_000);
+    balance+=earned;
+    const stopped=(await req('/v1/me',null,account.token)).body;
+    assert.equal(stopped.sessionId,id);
+    assert.equal(stopped.armed,false);
+    assert.equal(stopped.sessionEarnedMicro,earned);
+    assert.equal(stopped.balanceMicro,balance);
+    assert.equal(stopped.todayMicro,balance);
+    const late={...final,seq:3,sample:{...final.sample,position:final.sample.position+1}};
+    assert.equal((await req('/v1/sessions/heartbeat',late,account.token)).status,409);
+    assert.equal((await service.snapshot(account.ext)).balanceMicro,balance);
+    previousId=id;
+   }
+   const ledger=await db.query("SELECT COUNT(*) AS count,SUM(amount_micro) AS total FROM coin_ledger WHERE user_id=$1 AND type='earning'",[account.ext.user_id]);
+   assert.equal(Number(ledger.rows[0].count),4);
+   assert.equal(Number(ledger.rows[0].total),balance);
+   const first=await service.start(account.ext);
+   await service.stop(account.ext,first.id);
+   const latest=await service.start(account.ext);
+   await service.stop(account.ext,latest.id);
+   const stopped=await service.snapshot(account.ext);
+   assert.equal(stopped.sessionId,latest.id,'the latest stop is unambiguous when both starts land in the same millisecond');
+   assert.equal(stopped.balanceMicro,balance);
   });
   await t.test('mini sessions and extension sessions cannot call each other; preview codes are single-use',async()=>{
    assert.equal((await req('/v1/miniapp/state',null,viewer.token)).status,403);assert.equal((await req('/v1/me',null,viewer.miniToken)).status,403);
@@ -121,6 +215,81 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
   await t.test('production disables preview and test grants; state survives an idempotent schema init',async()=>{
    config.environment='production';assert.equal((await req('/v1/admin/miniapp-preview',{userId:one.ext.user_id})).status,404);assert.equal((await req('/v1/admin/coins',{userId:one.ext.user_id,coins:1000,requestKey:randomUUID()})).status,404);assert.equal((await req('/v1/miniapp/preview',{code:'bad'},'')).status,404);config.environment='test';
    await db.init('test');assert.equal((await service.miniState(one.mini)).inventory.length,1);assert.equal((await service.snapshot(viewer.ext)).currency,'WATCH_COIN');
+  });
+  await t.test('admin resets one used weekly limit without changing inventory, balance or fund',async()=>{
+   // Exercise upgrading a database that still has the original unconditional constraint.
+   await db.query('ALTER TABLE case_openings ADD CONSTRAINT case_openings_user_id_period_id_key UNIQUE(user_id,period_id)');
+   await db.init('test');
+   now=weekAt(weekAt(now).end).end+1000;
+   await service.configureFund({published:true,groups:[{name:'Quota test item',rarity:'common',count:5,costCents:10,exchangeCoins:100}]});
+   const target=await user(),other=await user();
+   await grant(target);await grant(target);await grant(other);
+   const firstInput={requestKey:randomUUID(),version:(await service.miniState(target.mini)).case.version};
+   const first=await service.openCase(target.mini,firstInput);
+   await service.openCase(other.mini,{requestKey:randomUUID(),version:(await service.miniState(other.mini)).case.version});
+   const before=await service.miniState(target.mini);
+   const reset={userId:target.ext.user_id,openingId:first.id};
+   const path='/v1/admin/case-limit/reset';
+   assert.equal((await req(path,reset,target.token)).status,401);
+   assert.equal((await req('/v1/admin/overview',null)).body.users.find(user=>user.id===reset.userId).quota_opening_id,first.id);
+   assert.deepEqual((await req(path,{...reset,userId:other.ext.user_id})).body,{reset:false});
+   assert.deepEqual((await req(path,reset)).body,{reset:true});
+   const after=await service.miniState(target.mini);
+   assert.equal(after.case.used,false);
+   assert.equal(after.case.canOpen,true);
+   assert.equal(after.balanceMicro,before.balanceMicro);
+   assert.deepEqual(after.inventory,before.inventory);
+   assert.equal(after.case.remaining,before.case.remaining);
+   assert.equal(after.case.version,before.case.version);
+   assert.equal((await service.miniState(other.mini)).case.used,true);
+   assert.equal((await service.openCase(target.mini,firstInput)).id,first.id);
+   assert.equal((await service.miniState(target.mini)).case.used,false);
+   const attempts=await Promise.allSettled([1,2].map(()=>service.openCase(target.mini,{requestKey:randomUUID(),version:after.case.version})));
+   assert.equal(attempts.filter(attempt=>attempt.status==='fulfilled').length,1);
+   assert.deepEqual((await req(path,reset)).body,{reset:false});
+   await db.init('test');
+   const latest=await service.miniState(target.mini);
+   assert.equal(latest.case.used,true);
+   assert.equal(latest.inventory.length,2);
+   assert.equal(latest.balanceMicro,0);
+   assert.equal(latest.case.remaining,2);
+  });
+  await t.test('leaving Telegram closes viewing and revokes every existing extension login until a new login',async()=>{
+   const account=await user(),telegramId=account.ext.telegram_id;
+   const other=await service.devLogin(randomUUID(),telegramId);
+   const {id}=await service.start(account.ext);
+   const proof={platform:'Twitch',twitchAuthenticated:true,live:true,contentKey:'/stariy_bog',playing:true,visible:true,focused:true,audible:true,seeking:false,position:0};
+   await service.heartbeat(account.ext,{id,seq:1,sample:proof});now+=5000;
+   await service.heartbeat(account.ext,{id,seq:2,sample:{...proof,position:5}});
+   const before=await service.snapshot(account.ext);
+   assert.ok(before.sessionEarnedMicro>0);
+   const challenge=await service.createChallenge(randomUUID()),code=new URL(challenge.botUrl).searchParams.get('start');
+   assert.equal(await service.claim(code,telegramId,'Viewer'),true);
+   assert.equal(await service.approve(code,telegramId),true);
+   const late=await service.createChallenge(randomUUID()),lateCode=new URL(late.botUrl).searchParams.get('start');
+   assert.equal(await service.claim(lateCode,telegramId,'Viewer'),true);
+   assert.equal(await service.approve(lateCode,telegramId),true);
+
+   const leftAt=++now;
+   ++now;
+   const {token:lateToken}=await service.poll(late.id,late.pollToken);
+   await service.revokeTelegramAccess(telegramId,leftAt);
+   await service.revokeTelegramAccess(telegramId,leftAt);
+   for(const token of [account.token,other.token,lateToken]){
+    const denied=await req('/v1/me',null,token);
+    assert.equal(denied.status,401);
+    assert.equal(denied.body.code,'telegram_subscription_required');
+   }
+   await assert.rejects(service.start(account.ext),{publicCode:'telegram_subscription_required'});
+   await assert.rejects(service.poll(challenge.id,challenge.pollToken),{status:410});
+   ++now;
+   const fresh=await service.devLogin(randomUUID(),telegramId);
+   await service.revokeTelegramAccess(telegramId,leftAt);
+   const after=await service.snapshot(await service.auth(fresh.token));
+   assert.equal(after.balanceMicro,before.balanceMicro);
+   assert.equal(after.sessions.find(session=>session.id===id).active,false);
+   assert.equal(after.sessions.find(session=>session.id===id).earnedMicro,before.sessionEarnedMicro);
+   assert.equal((await service.auth(account.miniToken,'miniapp')).user_id,account.ext.user_id);
   });
  }finally{await new Promise(r=>server.close(r));await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();}
 });

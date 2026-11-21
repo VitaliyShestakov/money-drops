@@ -55,8 +55,7 @@ try{
   check(await popup.evaluate('document.querySelector(".demo-label").textContent')===label,label+' environment is visibly labelled');
   if(production){
     check(await popup.evaluate('!document.querySelector("[data-action=environment]")'),'Prod ignores demo URL/storage and has no environment switch');
-    await popup.evaluate('document.querySelector("[data-screen=settings]").click()');
-    check(await popup.evaluate('!document.querySelector("#environment, #scenario, [data-action=dev-admin]")'),'Prod settings contain no dev tools or demo scenarios');
+    check(await popup.evaluate('!document.querySelector("#environment, #scenario, [data-action=dev-admin]")'),'Prod popup contains no dev tools or demo scenarios');
     await popup.evaluate('document.querySelector("[data-screen=home]").click()');
   }
   await popup.evaluate('document.querySelector("[data-screen=channels]").click()');
@@ -126,6 +125,18 @@ try{
   await until(()=>miniPage.evaluate('!!document.querySelector(".screen-inventory .empty")'),'exchange removes owned item');
   await miniPage.evaluate('document.querySelector("[data-screen=case]").click()');
   check(await miniPage.evaluate('document.querySelector(".open-case").disabled && document.querySelector(".case-reason").textContent.includes("уже открыт")'),'Exchanging a skin cannot bypass the weekly opening limit');
+  if(!production){
+    admin=await connect();await admin.viewport(1000,850);await admin.navigate(api+'/admin');
+    admin.on('Page.javascriptDialogOpening',()=>void admin.send('Page.handleJavaScriptDialog',{accept:true}));
+    await admin.evaluate(`document.querySelector('#key').value=${JSON.stringify(config.adminToken)};document.querySelector('#login button').click()`);
+    await until(()=>admin.evaluate('!!document.querySelector(".reset-case-limit")'),'weekly limit control appears for the account that opened a case');
+    await admin.evaluate('setTimeout(()=>document.querySelector(".reset-case-limit").click(),0)');
+    await until(()=>admin.evaluate('!document.querySelector(".reset-case-limit") && document.querySelector("#message").textContent.includes("Лимит кейсов сброшен")'),'admin limit reset completes');
+    await miniPage.evaluate('document.querySelector("[data-action=refresh]").click()');
+    await until(()=>miniPage.evaluate('document.querySelector(".week-strip").textContent.includes("Доступно: 1 открытие")'),'Mini App shows the restored limit');
+    check((await db.query('SELECT id FROM case_openings WHERE user_id=$1',[auth.userId])).rowCount===1,'Admin can clear the weekly limit from the UI while preserving the opening');
+    await admin.close();admin=null;
+  }
   await miniPage.evaluate('document.querySelector("[data-screen=profile]").click();document.querySelector("[data-action=plan]").click()');
   check(await miniPage.evaluate('document.querySelector("#modal").textContent.includes("Оплата ещё не подключена")'),'Mini App subscription controls cannot grant paid plans or charge money');
   check(miniPage.errors.length===0,'Mini App has no JavaScript exceptions during its case and inventory flow');
@@ -148,11 +159,11 @@ try{
   service.channels=originalChannels;
 
   check(await popup.evaluate('document.querySelector(".bonus-channel-details strong").textContent === "Bonus <test>" && !document.querySelector(".bonus-channel-details test")'),'Bonus channel names render as text');
-  check(await popup.evaluate('document.querySelector(".bonus-channel-card").href === "https://www.twitch.tv/money_drops_test" && document.querySelector(".bonus-channel-factor").textContent === "×1,5" && document.querySelector(".bonus-channel-rate").textContent.includes("150,00")'),'Channel list shows canonical link, multiplier and current Free rate');
+  check(await popup.evaluate('document.querySelector(".bonus-channel-card").href === "https://www.twitch.tv/money_drops_test" && document.querySelector(".bonus-channel-group .bonus-channel-factor").textContent === "×1,5" && document.querySelector(".bonus-channel-group .bonus-channel-rate").textContent === "150"'),'Channel group shows canonical link, multiplier and current Free rate');
   await popup.evaluate('document.querySelector("[data-screen=home]").click()');
   await popup.evaluate('document.querySelector("[data-action=start]").click()');
-  await until(async()=> (await snapshot()).armed,'manual session arm');
-  check(true,'Popup start command reaches authenticated API through the service worker');
+  await until(()=>popup.evaluate('document.querySelector("#notifications").textContent.includes("Войдите в Twitch")'),'start requires a Twitch session');
+  check(!(await snapshot()).armed,'An account cannot start viewing before signing into Twitch');
   await popup.close();popup=null;
   page=await connect();await page.viewport(1200,850);
   const url='https://www.twitch.tv/money_drops_test';
@@ -161,10 +172,56 @@ try{
     try{await page.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}
   });
   await page.send('Fetch.enable',{patterns:[{urlPattern:'https://www.twitch.tv/*',requestStage:'Request'}]});
+  await page.send('Network.deleteCookies',{name:'auth-token',domain:'.twitch.tv',path:'/'});
   await page.navigate(url);await page.send('Page.bringToFront');
   await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
+  const workerTargets=await(await fetch((process.env.MONEY_DROPS_DEBUG_URL||'http://127.0.0.1:9237')+'/json/list')).json();
+  const workerTarget=workerTargets.find(t=>t.type==='service_worker'&&t.url===`chrome-extension://${installed.id}/background.js`);
+  worker=await protocol(workerTarget.webSocketDebuggerUrl);
+  const badge=async()=>{
+    const result=await worker.send('Runtime.evaluate',{
+      expression:`chrome.action.getBadgeBackgroundColor({}).then(color=>({'21,128,61':'✔','180,83,9':'II','185,28,28':'!','80,48,121':'✦','124,58,237':'D','100,116,139':'!'}[color.slice(0,3).join(',')]||''))`,
+      awaitPromise:true,returnByValue:true
+    });
+    return result.result.value;
+  };
+
+  const guestTargets=await control.send('Target.getTargets',{filter:[{}]});
+  const guestTab=guestTargets.targetInfos.find(t=>t.type==='tab'&&t.url===url);
+  await control.send('Extensions.triggerAction',{id:installed.id,targetId:guestTab?.targetId??page.id});
+  let guestPopup;
+  await until(async()=>{const targets=await control.send('Target.getTargets',{filter:[{}]});guestPopup=targets.targetInfos.find(t=>t.type==='page'&&t.url===`chrome-extension://${installed.id}/popup.html`);return !!guestPopup;},'guest popup opens');
+  popup=await connect(guestPopup.targetId);
+  await until(()=>popup.evaluate('document.querySelector(".status-error .status-title")?.textContent === "Войдите в Twitch"'),'red Twitch login status');
+  check(await popup.evaluate('document.querySelector("[data-action=start]").disabled && !!document.querySelector("[data-action=twitch-login]")'),'Guest viewer has a disabled start button and a clear sign-in action');
+  await popup.screenshot(join(root,'.qa',reportPrefix+'-twitch-login-required.png'));report.screenshots.push(reportPrefix+'-twitch-login-required.png');
+  await popup.close();popup=null;await page.send('Page.bringToFront');
+  await until(async()=>await badge()==='!','red guest toolbar badge');
+  // Even a session armed directly on the server must reject guest playback signals.
+  await service.start(await service.auth(auth.token));
+  await until(async()=> (await snapshot()).reason==='twitch_auth_required','server rejects guest playback');
+  const guestBalance=(await snapshot()).balanceMicro;await wait(1200);
+  check((await snapshot()).balanceMicro===guestBalance && !(await snapshot()).running,'Guest playback cannot earn coins despite a valid app account and active video');
+  // Synthetic cookie stays inside this isolated Chrome profile; no Twitch credentials are used.
+  const twitchCookie='fixture-'+randomUUID();
+  const originalHeartbeat=service.heartbeat.bind(service);let wireSample;
+  service.heartbeat=async(auth,input)=>{wireSample=input.sample;return originalHeartbeat(auth,input);};
+  await page.send('Network.setCookie',{name:'auth-token',value:twitchCookie,url,domain:'.twitch.tv',path:'/',secure:true});
   await until(async()=> (await snapshot()).sessionEarnedMicro>0 && (await snapshot()).running,'real content-script playback heartbeats earn server coins');
   check(true,'Content script → service worker → API → PostgreSQL accrual works with the popup closed');
+  check(wireSample.twitchAuthenticated===true && !JSON.stringify(wireSample).includes(twitchCookie),'Only the authenticated boolean reaches the backend; the Twitch cookie is never forwarded');
+  await page.send('Network.deleteCookies',{name:'auth-token',domain:'.twitch.tv',path:'/'});
+  await until(async()=> (await snapshot()).reason==='twitch_auth_required'&&await badge()==='!','logout immediately pauses viewing',5000);
+  const loggedOutBalance=(await snapshot()).balanceMicro;await wait(1200);
+  check((await snapshot()).balanceMicro===loggedOutBalance,'Logging out of Twitch freezes coins while the stream keeps playing');
+  await page.send('Network.setCookie',{name:'auth-token',value:twitchCookie,url,domain:'.twitch.tv',path:'/',secure:true});
+  try{await until(async()=> (await snapshot()).running,'login restores viewing proof',10000);}
+  catch(error){
+    const state=await snapshot();
+    const debug=await worker.send('Runtime.evaluate',{expression:'(async()=>({media:await activeSample(),revision:twitchAuthRevision}))()',awaitPromise:true,returnByValue:true});
+    console.log(JSON.stringify({reason:state.reason,armed:state.armed,running:state.running,playback:debug.result.value}));
+    throw error;
+  }
   check((await snapshot()).serverRateMicro===150000000,'Free playback applies the server-owned channel multiplier');
   // Keep the player moving while changing routes exactly as a Twitch SPA navigation does.
   for(const path of ['/money_drops_test/clip/Example','/videos/123456']){
@@ -181,17 +238,14 @@ try{
   // Exercise the toolbar popup while the underlying media tab keeps playing.
   const targets=await control.send('Target.getTargets',{filter:[{}]});
   const mediaTab=targets.targetInfos.find(t=>t.type==='tab'&&t.url===url);
-  const workerTargets=await(await fetch((process.env.MONEY_DROPS_DEBUG_URL||'http://127.0.0.1:9237')+'/json/list')).json();
-  const workerTarget=workerTargets.find(t=>t.type==='service_worker'&&t.url===`chrome-extension://${installed.id}/background.js`);
-  worker=await protocol(workerTarget.webSocketDebuggerUrl);
-  const badge=async()=>{const result=await worker.send('Runtime.evaluate',{expression:'chrome.action.getBadgeText({})',awaitPromise:true,returnByValue:true});return result.result.value;};
   await until(async()=>await badge()==='✦','enhanced bonus badge with popup closed');
   check(true,'Toolbar badge confirms active accrual while the popup is closed');
+  check((await worker.send('Runtime.evaluate',{expression:'chrome.action.getBadgeText({})',awaitPromise:true,returnByValue:true})).result.value==='✦','Chrome native badge overlays the full-size extension icon');
   const bonusColors=await worker.send('Runtime.evaluate',{expression:'Promise.all([chrome.action.getBadgeBackgroundColor({}),chrome.action.getBadgeTextColor({})])',awaitPromise:true,returnByValue:true});
-  check(JSON.stringify(bonusColors.result.value)===JSON.stringify([[109,40,217,255],[255,226,154,255]]),'Chrome renders the enhanced check with violet background and gold text');
+  check(JSON.stringify(bonusColors.result.value)===JSON.stringify([[80,48,121,255],[255,255,255,255]]),'Chrome native badge uses plum background and white text');
   const tooltip=await worker.send('Runtime.evaluate',{expression:'chrome.action.getTitle({})',awaitPromise:true,returnByValue:true});
-  check(tooltip.result.value.includes('Монеты просмотра:'),'Toolbar tooltip includes the server balance');
-  check(tooltip.result.value.includes('Бонусный канал ×1,5')&&tooltip.result.value.includes('150 монет/час'),'Bonus badge tooltip explains the streamer factor and effective rate');
+  check(tooltip.result.value.includes('Баллы активности —'),'Toolbar tooltip includes the server balance');
+  check(tooltip.result.value.includes('Бонусный канал ×1,5')&&tooltip.result.value.includes('150 баллов/час'),'Bonus badge tooltip explains the streamer factor and effective rate');
   // A paused supported tab used to overwrite the foreground session's playback proof.
   backgroundPage=await connect();
   backgroundPage.on('Fetch.requestPaused',async event=>{try{await backgroundPage.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});}catch{}});
@@ -226,36 +280,43 @@ try{
   await until(()=>popup.evaluate('document.querySelector(".status-ok .status-title")?.textContent === "Начисления идут"'),'clear healthy status');
   check(true,'Confirmed active playback shows the green accrual status');
   check(await popup.evaluate('document.querySelector(".rate-multiplier").textContent === "×1,5" && document.querySelector(".current-rate-value").textContent === "150,00"'),'Native popup shows the active channel bonus next to its rate');
-  check(await popup.evaluate('document.querySelector(".watch-stream").children.length === 3 && !!document.querySelector(".watch-stream .timer")'),'Channel header contains the platform, streamer line and timer');
+  check(await popup.evaluate('[".platform-icon",".viewing-creator",".timer",".small-badge"].every(selector=>document.querySelector(".watch-stream "+selector))'),'Channel header contains the platform, streamer, test badge and timer');
   await popup.evaluate('globalThis.originalRequestAnimationFrame=requestAnimationFrame;window.requestAnimationFrame=()=>0;');
 
   // Windows can mark the owning browser window unfocused while its action popup has focus.
   await worker.send('Runtime.evaluate',{expression:`chrome.windows.get=async(...args)=>({...await originalWindowGet(...args),focused:false});`});
+  const popupTotals = target => target.evaluate('[document.querySelector(".balance-value").textContent, document.querySelector(".today-value").textContent]');
+  const frozenBefore = await popupTotals(popup);
   const nativeBefore=(await snapshot()).balanceMicro;
   const nativeEarnedBefore=(await snapshot()).sessionEarnedMicro;
   await wait(6500);
   check((await snapshot()).balanceMicro>nativeBefore,'Focused native popup preserves accrual when Chrome reports its owner window unfocused');
   await until(async()=>await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')>nativeEarnedBefore/1e6,'counter advances without animation frames');
   check(true,'Confirmed earnings counter advances even when Chrome suspends popup animation frames');
+  check(JSON.stringify(await popupTotals(popup))===JSON.stringify(frozenBefore),'Balance and daily total stay put while session earnings grow');
   check(await popup.evaluate('/^\\d+,\\d{2}$/.test(document.querySelector(".session-number").dataset.value)'),'Session counter presents two decimal places while preserving confirmed coin precision');
-  const cadence=await popup.evaluate(`new Promise(resolve=>{let previous=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6),changes=0,maxStep=0;const timer=setInterval(()=>{const value=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6);if(value!==previous){changes++;maxStep=Math.max(maxStep,value-previous);previous=value;}},25);setTimeout(()=>{clearInterval(timer);resolve({changes,maxStep});},3200);})`);
-  check(cadence.changes>=10&&cadence.maxStep<=10000,'Native popup counter advances in small frequent steps with animation frames suspended');
+  const cadence=await popup.evaluate(`new Promise(resolve=>{let previous=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6),changes=0,maxStep=0;const timer=setInterval(()=>{const value=Math.round(Number(document.querySelector('.session-number').dataset.value.replace(',','.'))*1e6);if(value!==previous){changes++;maxStep=Math.max(maxStep,value-previous);previous=value;}},25);setTimeout(()=>{clearInterval(timer);resolve({changes,maxStep});},7000);})`);
+  report.counterCadence=cadence;
+  check(cadence.changes>=5&&cadence.maxStep<=40_000,'Native popup rolls confirmed batches through small steps: '+JSON.stringify(cadence));
 
   check(await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')<=(await snapshot()).sessionEarnedMicro/1e6,'Displayed counter never exceeds server-confirmed earnings');
   await popup.evaluate('window.requestAnimationFrame=originalRequestAnimationFrame;delete globalThis.originalRequestAnimationFrame;');
 
-  check(await popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'Native popup shows the underlying media tab as active');
+  check(await popup.evaluate('document.querySelector(".conditions > span:nth-child(2)").classList.contains("condition-ok")'),'Native popup shows the underlying media tab as active');
   await popup.evaluate(`globalThis.counterTrace={last:0,drops:0};globalThis.counterTraceTimer=setInterval(()=>{const value=document.querySelector('.session-number')?.dataset.value;if(!value)return;const amount=Math.round(Number(value.replace(',','.'))*1e6);if(amount<counterTrace.last)counterTrace.drops++;counterTrace.last=amount;},20)`);
 
   await page.evaluate('document.querySelector("video").pause()');
   await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".viewing-status").textContent.includes("Видео на паузе")'),'paused native popup');
+  const pausedTotals = await snapshot();
+  const formatCoins = micro => (Math.floor(micro / 10_000) / 100).toLocaleString('ru-RU', {minimumFractionDigits:2, maximumFractionDigits:2});
+  check(JSON.stringify(await popupTotals(popup))===JSON.stringify([formatCoins(pausedTotals.balanceMicro),formatCoins(pausedTotals.todayMicro)]),'Pausing releases the confirmed balance and daily total together');
   await until(async()=>await badge()==='II','paused badge');check(true,'Toolbar badge switches to pause when the video pauses');
   check(await popup.evaluate('!!document.querySelector(".status-paused .status-dot") && document.querySelector(".status-reason").textContent === "Видео на паузе"'),'Top status explains the video pause with an amber indicator');
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalTabGet=chrome.tabs.get;chrome.tabs.get=async(...args)=>({...await originalTabGet(...args),active:false});'});
-  await until(()=>popup.evaluate('document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'inactive condition updates while already paused');
+  await until(()=>popup.evaluate('document.querySelector(".conditions > span:nth-child(2)").classList.contains("condition-warning")'),'inactive condition updates while already paused');
   check(true,'Popup refreshes tab activity even when the session remains paused');
   await worker.send('Runtime.evaluate',{expression:'chrome.tabs.get=originalTabGet;delete globalThis.originalTabGet;'});
-  await until(()=>popup.evaluate('!document.querySelector(".conditions span:nth-child(2)").classList.contains("invalid")'),'active condition recovers while paused');
+  await until(()=>popup.evaluate('document.querySelector(".conditions > span:nth-child(2)").classList.contains("condition-ok")'),'active condition recovers while paused');
   check(true,'Popup clears stale inactive indicators without restarting the session');
   await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
   await until(async()=>(await snapshot()).running&&await popup.evaluate('!!document.querySelector(".is-running")'),'native popup resumes from pause',2000);
@@ -283,7 +344,7 @@ try{
   const muted=(await snapshot()).balanceMicro;await wait(5500);
   check((await snapshot()).balanceMicro===muted,'Muted playback stops server accrual');
   const mutedStatus=await worker.send('Runtime.evaluate',{expression:'chrome.action.getTitle({})',awaitPromise:true,returnByValue:true});
-  check(mutedStatus.result.value.includes('Звук выключен'),'Muted status names the actual sound problem');
+  check(mutedStatus.result.value.includes('Выключен звук'),'Muted status names the actual sound problem');
   await until(async()=>await badge()==='II','muted badge');
   check(true,'Toolbar badge reflects muted playback with the popup closed');
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalFetch=fetch;globalThis.fetch=async()=>{throw new TypeError("Isolated offline fixture");};'});
@@ -300,12 +361,30 @@ try{
   await mkdir(join(root,'.qa'),{recursive:true});await popup.screenshot(join(root,'.qa',reportPrefix+'-connected-home.png'));report.screenshots.push(reportPrefix+'-connected-home.png');
   check(await popup.evaluate('!document.querySelector("[data-screen=wallet], [data-screen=premium], [data-action=withdraw]")'),'Extension contains viewing tools without cash, inventory or subscription checkout');
   await popup.evaluate('document.querySelector("[data-screen=channels]").click()');
-  await until(()=>popup.evaluate('document.querySelector(".bonus-channel-rate")?.textContent.includes("300,00")'),'Boost channel list rate');
+  await until(()=>popup.evaluate('document.querySelector(".bonus-channel-group .bonus-channel-rate")?.textContent === "300"'),'Boost channel group rate');
   check(true,'Channel list rates include the current paid plan');
   await popup.screenshot(join(root,'.qa',reportPrefix+'-bonus-channels.png'));report.screenshots.push(reportPrefix+'-bonus-channels.png');
+  const sessionCommand=(action,sessionId)=>popup.evaluate(`chrome.runtime.sendMessage(${JSON.stringify({type:'MD_COMMAND',action,sessionId})})`);
+  assert.ok((await sessionCommand('stop',(await snapshot()).sessionId)).ok);
+  await page.send('Page.bringToFront');
+  await page.evaluate('document.querySelector("video").muted=false');
+  let stoppedBalance=(await snapshot()).balanceMicro;
+  for(let i=0;i<3;i++){
+    const started=await sessionCommand('start');
+    assert.ok(started.ok,started.error);
+    assert.equal(started.value.balanceMicro,stoppedBalance);
+    await wait(1300);
+    const stopped=await sessionCommand('stop',started.value.sessionId);
+    assert.ok(stopped.ok,stopped.error);
+    assert.equal(stopped.value.sessionId,started.value.sessionId);
+    assert.equal(stopped.value.armed,false);
+    assert.equal(stopped.value.balanceMicro-stoppedBalance,stopped.value.sessionEarnedMicro);
+    stoppedBalance=stopped.value.balanceMicro;
+  }
+  check(true,'Three rapid restarts preserve the committed totals when each session closes');
   await popup.evaluate('chrome.runtime.sendMessage({type:"MD_COMMAND",action:"logout"})');
-  await until(async()=>await badge()==='','cleared badge on logout');
-  check(true,'Logout clears the toolbar badge');
+  await until(async()=>await badge()==='!','login reminder on logout');
+  check(true,'Logout shows the toolbar login reminder');
   if(!production){
     await popup.evaluate('chrome.storage.local.set({"money-drops-environment":"demo"})');
     await until(async()=>await badge()==='D','demo badge');check(true,'Demo is labelled separately from confirmed accrual');
@@ -314,6 +393,7 @@ try{
   report.success=true;
 }finally{
   clearInterval(ticker);
+  if(page)await page.send('Network.deleteCookies',{name:'auth-token',domain:'.twitch.tv',path:'/'}).catch(()=>{});
   if(popup)await popup.close().catch(()=>{});if(page)await page.close().catch(()=>{});if(control)control.close();if(worker)worker.close();if(backgroundPage)await backgroundPage.close().catch(()=>{});if(idlePage)await idlePage.close().catch(()=>{});if(admin)await admin.close().catch(()=>{});if(miniPage)await miniPage.close().catch(()=>{});
   await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});await db.close();await owner.query(`DROP SCHEMA ${schema} CASCADE`);await owner.end();
   await mkdir(join(root,'.qa'),{recursive:true});await writeFile(join(root,'.qa',reportPrefix+'-report.json'),JSON.stringify(report,null,2)+'\n');

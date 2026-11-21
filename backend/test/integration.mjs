@@ -52,7 +52,7 @@ test('PostgreSQL + HTTP: pairing, server-only accrual, replay, budget, plans and
       const snapshot=(await request('/v1/me',undefined,token)).body;assert.equal(snapshot.balanceMicro,0);assert.equal(snapshot.plan,'free');
     });
     let session,seq=0;
-    const sample={platform:'Twitch',live:true,contentKey:'/test',position:0,playing:true,visible:true,focused:true,audible:true,seeking:false};
+    const sample={platform:'Twitch',twitchAuthenticated:true,live:true,contentKey:'/test',position:0,playing:true,visible:true,focused:true,audible:true,seeking:false};
     const heartbeat=async(extra={})=>request('/v1/sessions/heartbeat',{id:session,seq:++seq,sample:{...sample,...extra}},token);
     await t.test('only server-measured playback earns; duplicates, muted playback and seek jumps do not',async()=>{
       session=(await request('/v1/sessions/start',{},token)).body.id;
@@ -86,7 +86,7 @@ test('PostgreSQL + HTTP: pairing, server-only accrual, replay, budget, plans and
       const listed=(await request('/v1/channels')).body.channels;assert.equal(listed.length,1);assert.equal(listed[0].multiplier,1.5);assert.equal(listed[0].url,'https://www.twitch.tv/stariy_bog');
       const viewer=await service.devLogin(randomUUID(),'10004'),viewerAuth=await service.auth(viewer.token);
       const id=(await service.start(viewerAuth)).id;let sequence=0;
-      const proof={platform:'Twitch',live:true,contentKey:'/stariy_bog',position:0,playing:true,visible:true,focused:true,audible:true,seeking:false};
+      const proof={platform:'Twitch',twitchAuthenticated:true,live:true,contentKey:'/stariy_bog',position:0,playing:true,visible:true,focused:true,audible:true,seeking:false};
       const send=()=>service.heartbeat(viewerAuth,{id,seq:++sequence,sample:{...proof}});
       await send();now+=3600;proof.position+=3.6;await send();
       const free=await service.snapshot(viewerAuth);assert.equal(free.balanceMicro,45);assert.equal(free.serverRateMicro,45000);assert.equal(free.channelMultiplier,1.5);assert.equal(free.rewardMultiplier,1.5);
@@ -141,7 +141,7 @@ test('PostgreSQL + HTTP: pairing, server-only accrual, replay, budget, plans and
       const started=await service.createChallenge(randomUUID());const code=new URL(started.botUrl).searchParams.get('start');await service.claim(code,10003,'Bot tester');
       let membership=false;
       bot.call=async method=>method==='getChatMember'?{status:membership?'member':'left'}:{};
-      const callback={callback_query:{id:'callback',data:'verify:'+code,from:{id:10003}}};
+      const callback={callback_query:{id:'callback',data:'verify:'+code,from:{id:10003},message:{message_id:1,chat:{id:10003,type:'private'}}}};
       await bot.handle(callback);assert.equal((await service.poll(started.id,started.pollToken)).status,'channel');
       membership=true;await bot.handle(callback);assert.equal((await service.poll(started.id,started.pollToken)).status,'ready');
     });

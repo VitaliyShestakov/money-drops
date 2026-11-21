@@ -3,9 +3,10 @@
   "minimum_chrome_version": "116",
   "name": "Money Drops · Dev",
   "version": "0.3.0",
-  "description": "Money Drops · тестовые монеты за просмотр Twitch",
+  "description": "Money Drops · тестовые баллы за просмотр Twitch",
   "permissions": [
-    "storage"
+    "storage",
+    "cookies"
   ],
   "action": {
     "default_title": "Money Drops · Dev",

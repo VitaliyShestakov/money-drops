@@ -1,11 +1,35 @@
 import { API_URL, BUILD_ENV } from './runtime-config.js';
 import { toolbarBadge } from './toolbar.js';
+import { freezeAccountTotals } from './model.js';
 const API=API_URL;
 const AUTH=BUILD_ENV==='production'?'money-drops-production-auth':'money-drops-dev-auth',INSTALL=BUILD_ENV==='production'?'money-drops-production-installation-id':'money-drops-installation-id',CHALLENGE=BUILD_ENV==='production'?'money-drops-production-login-challenge':'money-drops-login-challenge',ENV='money-drops-environment';
-let chain=Promise.resolve(),playbackTimer,followupTimer,mediaRevision=0;
+const REAUTH=AUTH+'-subscription-notice',SUBSCRIPTION_ERROR='telegram_subscription_required';
+let chain=Promise.resolve(),playbackTimer,followupTimer,mediaRevision=0,twitchAuthRevision=0;
 const popupFocus=new Map();
 let toolbarState,toolbarOffline=false,proofAt=0,proofTabId,proofTimer;
+let frozenTotals;
 let toolbarRevision=0,toolbarKey='',toolbarWrites=Promise.resolve();
+const defaultToolbarIcons={16:'assets/icon-16.png',32:'assets/icon-32.png',48:'assets/icon-48.png',128:'assets/icon-128.png'};
+let toolbarOutlineIcons;
+function outlinedToolbarIcons(){
+  if(!toolbarOutlineIcons){
+    toolbarOutlineIcons=(async()=>{
+      const response=await fetch(chrome.runtime.getURL('assets/icon-128.png'));
+      const bitmap=await createImageBitmap(await response.blob());
+      try{
+        return Object.fromEntries([16,32,48,128].map(size=>{
+          const canvas=new OffscreenCanvas(size,size),context=canvas.getContext('2d');
+          context.scale(size/16,size/16);
+          context.drawImage(bitmap,0,0,16,16);
+          context.strokeStyle='#f1909b';context.lineWidth=1.2;
+          context.beginPath();context.roundRect(.75,.75,14.5,14.5,3.5);context.stroke();
+          return [size,context.getImageData(0,0,size,size)];
+        }));
+      }finally{bitmap.close();}
+    })().catch(error=>{toolbarOutlineIcons=undefined;throw error;});
+  }
+  return toolbarOutlineIcons;
+}
 async function refreshToolbar(){
   if(!chrome.action)return;
   const revision=++toolbarRevision;
@@ -17,7 +41,12 @@ async function refreshToolbar(){
     const key=JSON.stringify(view);
     toolbarWrites=toolbarWrites.catch(()=>{}).then(async()=>{
       if(revision!==toolbarRevision||key===toolbarKey)return;
-      await Promise.all([chrome.action.setBadgeText({text:view.text}),chrome.action.setBadgeBackgroundColor({color:view.color}),chrome.action.setBadgeTextColor({color:view.textColor||'#ffffff'}),chrome.action.setTitle({title:view.title})]);
+      const icon=view.outline?{imageData:await outlinedToolbarIcons()}:{path:defaultToolbarIcons};
+      // Chrome places its native badge outside the full-size icon. U+2713 is a
+      // text checkmark, unlike the emoji-style heavy check that ignores white.
+      const badgeText=view.text==='✔'?'✓':view.text;
+      if(revision!==toolbarRevision)return;
+      await Promise.all([chrome.action.setIcon(icon),chrome.action.setBadgeText({text:badgeText}),chrome.action.setBadgeBackgroundColor({color:view.color}),chrome.action.setBadgeTextColor({color:view.textColor||'#ffffff'}),chrome.action.setTitle({title:view.title})]);
       toolbarKey=key;
     });
     await toolbarWrites;
@@ -26,6 +55,7 @@ async function refreshToolbar(){
 function toolbarConnectionLost(){toolbarOffline=true;void refreshToolbar();}
 function toolbarProof(state,sample,accepted){
   toolbarState={...state,running:accepted.eligible===true};toolbarOffline=false;
+  frozenTotals=freezeAccountTotals(toolbarState,frozenTotals);
   proofAt=accepted.eligible?Date.now():0;proofTabId=sample.tabId;
   clearTimeout(proofTimer);
   if(proofAt)proofTimer=setTimeout(()=>void refreshToolbar(),15_050);
@@ -35,9 +65,11 @@ function notifyPopup(){void chrome.runtime.sendMessage({type:'MD_STATE_CHANGED'}
 function queuePlayback(){
   if(!chrome.action)return;
   clearTimeout(playbackTimer);clearTimeout(followupTimer);
+  const revision=mediaRevision;
   const sync=async()=>{
+    if(revision!==mediaRevision)return;
     const sample=await activeSample();
-    await sendHeartbeat(sample||{tabId:proofTabId,platform:'Twitch',contentKey:'',position:0,playing:true,visible:false,focused:false,audible:false,seeking:false},Date.now(),!sample);
+    await sendHeartbeat(sample||{tabId:proofTabId,platform:'Twitch',contentKey:'',position:0,playing:true,visible:false,focused:false,audible:false,seeking:false},Date.now(),!sample,revision);
   };
   playbackTimer=setTimeout(()=>{
     chain=chain.catch(()=>{}).then(sync).catch(()=>{});
@@ -54,8 +86,14 @@ if(chrome.action){
   chrome.windows.onFocusChanged.addListener(playbackContextChanged);
   chrome.storage.onChanged.addListener((changes,area)=>{
     if(area!=='local'||(!changes[ENV]&&!changes[AUTH]))return;
-    proofAt=0;clearTimeout(proofTimer);toolbarState=undefined;toolbarOffline=false;
+    proofAt=0;clearTimeout(proofTimer);toolbarState=undefined;toolbarOffline=false;frozenTotals=undefined;
     playbackContextChanged();
+  });
+  chrome.cookies?.onChanged.addListener(({cookie})=>{
+    if(cookie.name!=='auth-token'||!['twitch.tv','www.twitch.tv'].includes(cookie.domain.replace(/^\./,'')))return;
+    twitchAuthRevision++;
+    proofAt=0;clearTimeout(proofTimer);
+    playbackContextChanged();notifyPopup();
   });
   playbackContextChanged();
 }
@@ -84,20 +122,48 @@ chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).catch(()=>
 async function installation(){let value=(await chrome.storage.local.get(INSTALL))[INSTALL];if(!value){value=crypto.randomUUID();await chrome.storage.local.set({[INSTALL]:value});}return value;}
 async function request(path,body,method){
   const publicRead=path==='/v1/config'||path==='/v1/channels';
-  const auth=publicRead?null:(await chrome.storage.local.get(AUTH))[AUTH];
+  const stored=publicRead?{}:await chrome.storage.local.get([AUTH,REAUTH]);
+  const auth=stored[AUTH];
+  if(path==='/v1/me'&&!auth&&stored[REAUTH])throw Object.assign(new Error(stored[REAUTH]),{code:SUBSCRIPTION_ERROR});
   let response;
   try{response=await fetch(API+path,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(8000)});}catch{toolbarConnectionLost();throw new Error(BUILD_ENV==='production'?'Сервер временно недоступен. Попробуйте позже.':'Backend недоступен. Запустите dev-стенд.');}
   const serverEnvironment=response.headers.get('X-Money-Drops-Environment');
   if((serverEnvironment&&serverEnvironment!==BUILD_ENV)||(BUILD_ENV==='production'&&!serverEnvironment)){toolbarConnectionLost();throw new Error('Окружение сервера не совпадает со сборкой расширения.');}
   const data=await response.json();
-  if(!response.ok){if(response.status>=500)toolbarConnectionLost();if(response.status===401&&auth)await chrome.storage.local.remove(AUTH);throw new Error(data.error||'Ошибка dev-сервера.');}
-  if(path==='/v1/me'){toolbarState=data;toolbarOffline=false;void refreshToolbar();}
+  if(!response.ok){
+    if(response.status>=500)toolbarConnectionLost();
+    if(response.status===401&&auth){
+      if(data.code===SUBSCRIPTION_ERROR){
+        await chrome.storage.local.set({[REAUTH]:data.error});
+        await chrome.storage.session.remove(CHALLENGE);
+      }
+      await chrome.storage.local.remove(AUTH);
+      notifyPopup();
+    }
+    throw Object.assign(new Error(data.error||'Ошибка dev-сервера.'),{code:data.code,status:response.status});
+  }
+  if(path==='/v1/me'){
+    toolbarState=data;toolbarOffline=false;void refreshToolbar();
+    frozenTotals=freezeAccountTotals(data,frozenTotals);
+    return {...data,frozenTotals};
+  }
   return data;
 }
 async function activeSample(){
   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
   if(!tab?.id||!/^https:\/\/(?:www\.)?twitch\.tv\//.test(tab.url||''))return null;
   try{const sample=await chrome.tabs.sendMessage(tab.id,{type:'MD_GET_SAMPLE'});return await enrich(sample,tab);}catch{return null;}
+}
+async function twitchSignedIn(tab){
+  const revision=twitchAuthRevision;
+  try{
+    const stores=await chrome.cookies.getAllCookieStores();
+    const store=stores.find(store=>store.tabIds.includes(tab.id));
+    if(!store)return false;
+    // Keep the cookie value inside this function; only the boolean leaves the worker.
+    const cookie=await chrome.cookies.get({url:new URL(tab.url).origin+'/',name:'auth-token',storeId:store.id});
+    return revision===twitchAuthRevision&&!!cookie?.value&&(cookie.expirationDate===undefined||cookie.expirationDate*1000>Date.now());
+  }catch{return false;}
 }
 async function enrich(sample,tab){
   // MessageSender.tab may be stale by the time a queued sample is processed.
@@ -109,24 +175,29 @@ async function enrich(sample,tab){
   // Discard live evidence if the tab navigated after the sample was taken.
   const live = supported && /^\/[a-z0-9_]{3,25}\/?$/i.test(contentKey)
     && sample.contentKey === contentKey && sample.live === true;
-  return {...sample,live,playing:sample.playing&&supported,platform,contentKey,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
+  const authRevision=twitchAuthRevision;
+  const twitchAuthenticated=supported&&sample.twitchGuest!==true&&await twitchSignedIn(current)&&authRevision===twitchAuthRevision;
+  return {...sample,twitchAuthenticated,twitchAuthRevision:authRevision,live,playing:sample.playing&&supported,platform,contentKey,tabId:current.id,title:String(current.title||sample.title||'').slice(0,240),pageUrl:current.url||sample.pageUrl||'',visible:sample.visible&&current.active,focused:(window.focused||focusedPopup)&&window.state!=='minimized',audible:sample.audible&&!current.mutedInfo?.muted};
 }
-async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false){
-  if(Date.now()-receivedAt>5000)return;
+async function sendHeartbeat(sample, receivedAt=Date.now(),forcePause=false,revision=mediaRevision){
+  const authRevision=sample.twitchAuthRevision;
+  if(revision!==mediaRevision||Date.now()-receivedAt>5000)return;
   if(BUILD_ENV!=='production'&&(await chrome.storage.local.get(ENV))[ENV]==='demo')return;
   if(!(await chrome.storage.local.get(AUTH))[AUTH])return;
   if(!forcePause&&(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id!==sample.tabId)return;
+  if(authRevision!==twitchAuthRevision)sample={...sample,twitchAuthenticated:false};
   let state=await request('/v1/me');
-  if(Date.now()-receivedAt>5000)return;
+  if(revision!==mediaRevision||Date.now()-receivedAt>5000)return;
   if(!forcePause&&(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id!==sample.tabId)return;
-  if(!state.armed&&state.autoStart&&state.plan!=='free'&&sample.live&&sample.playing&&sample.visible&&sample.focused&&sample.audible&&!sample.seeking&&!state.otherInstallation){await request('/v1/sessions/start',{});state=await request('/v1/me');}
+  if(!state.armed&&state.autoStart&&state.plan!=='free'&&authRevision===twitchAuthRevision&&sample.twitchAuthenticated===true&&sample.live&&sample.playing&&sample.visible&&sample.focused&&sample.audible&&!sample.seeking&&!state.otherInstallation){await request('/v1/sessions/start',{});state=await request('/v1/me');}
   if(!state.armed){notifyPopup();return;}
   const key='md-seq-'+state.sessionId;
   const seq=Math.max((await chrome.storage.session.get(key))[key]||0,state.lastSeq||0)+1;
   await chrome.storage.session.set({[key]:seq});
+  if(revision!==mediaRevision)return;
   // Viewing labels stay in the extension; accounting needs only playback proof.
-  const {platform,contentKey,live,playing,visible,focused,audible,seeking,position}=sample;
-  const accepted=await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,live,playing,visible,focused,audible,seeking,position}});
+  const {platform,contentKey,twitchAuthenticated,live,playing,visible,focused,audible,seeking,position}=sample;
+  const accepted=await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,twitchAuthenticated:twitchAuthenticated===true&&authRevision===twitchAuthRevision,live,playing,visible,focused,audible,seeking,position}});
   toolbarProof(state,sample,accepted);
   notifyPopup();
 }
@@ -134,10 +205,13 @@ async function command(message){
   switch(message.action){
     case 'config':return request('/v1/config');
     case 'channels':return request('/v1/channels');
+    case 'session-history':return request('/v1/sessions/history?'+new URLSearchParams(message.query));
     case 'state': {
       const state = await request('/v1/me');
       const media = await activeSample();
-      return {...state,media,running:state.running && media?.live === true};
+      const running = state.running && media?.live === true && media.twitchAuthenticated === true;
+      if (!running) frozenTotals = undefined;
+      return {...state,media,running,frozenTotals};
     }
     case 'login':{
       let challenge=(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];
@@ -151,16 +225,32 @@ async function command(message){
       const challenge=(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];
       if(!challenge)return {status:'guest'};
       const result=await request('/v1/auth/poll',{id:challenge.id,pollToken:challenge.pollToken});
-      if(result.status==='ready'){await chrome.storage.local.set({[AUTH]:result.token});await chrome.storage.session.remove(CHALLENGE);}
+      if(result.status==='ready'){await chrome.storage.local.set({[AUTH]:result.token});await chrome.storage.local.remove(REAUTH);await chrome.storage.session.remove(CHALLENGE);}
       return {status:result.status};
     }
     case 'pending':return !!(await chrome.storage.session.get(CHALLENGE))[CHALLENGE];
     case 'channel':{const config=await request('/v1/config');if(!/^https:\/\/t\.me\/[A-Za-z0-9_]+$/.test(config.channelUrl))throw new Error('Некорректный адрес канала.');await chrome.tabs.create({url:config.channelUrl});return {};}
-    case 'start':await request('/v1/sessions/start',{});{const sample=await activeSample();if(sample)await sendHeartbeat(sample);}return command({action:'state'});
-    case 'stop':await request('/v1/sessions/stop',{});return command({action:'state'});
+    case 'start':{
+      const sample=await activeSample();
+      if(sample?.twitchAuthenticated!==true)throw new Error('Войдите в Twitch, чтобы начать начисление баллов.');
+      await request('/v1/sessions/start',{});
+      mediaRevision++;
+      await sendHeartbeat(sample);
+      return command({action:'state'});
+    }
+    case 'twitch-login':{
+      await chrome.tabs.create({url:'https://www.twitch.tv/login'});
+      return {};
+    }
+    case 'stop': {
+      const {sessionId}=message;
+      await request('/v1/sessions/stop',{id:sessionId});
+      mediaRevision++;
+      return command({action:'state'});
+    }
     case 'autostart':await request('/v1/settings',{autoStart:!!message.value},'PATCH');return command({action:'state'});
     case 'telegram':{const config=await request('/v1/config');if(!/^[A-Za-z0-9_]+$/.test(config.botUsername||''))throw new Error('Бот ещё не настроен.');await chrome.tabs.create({url:'https://t.me/'+config.botUsername});return {};}
-    case 'logout':try{await request('/v1/logout',{});}finally{await chrome.storage.local.remove(AUTH);await chrome.storage.session.remove(CHALLENGE);}return {};
+    case 'logout':try{if((await chrome.storage.local.get(AUTH))[AUTH])await request('/v1/logout',{});}finally{await chrome.storage.local.remove(AUTH);await chrome.storage.session.remove(CHALLENGE);}return {};
     case 'admin':if(BUILD_ENV==='production')throw new Error('Команда недоступна.');await chrome.tabs.create({url:API+'/admin'});return {};
     default:throw new Error('Неизвестная команда.');
   }
@@ -169,14 +259,16 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(sender.id!==chrome.runtime.id)return false;
   if(message.type==='MD_SAMPLE'&&sender.tab&&/^https:\/\/(?:www\.)?twitch\.tv\//.test(sender.url||'')){
     const receivedAt=Date.now(),revision=mediaRevision;
-    chain=chain.catch(()=>{}).then(async()=>{if(revision===mediaRevision&&Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),receivedAt);}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
+    chain=chain.catch(()=>{}).then(async()=>{if(revision===mediaRevision&&Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),receivedAt,false,revision);}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
   }
   if(message.type==='MD_COMMAND'&&sender.url?.split('?')[0]===chrome.runtime.getURL('popup.html')){
+    // Cancel unsent playback samples as soon as the popup requests a stop.
+    if(message.action==='stop')mediaRevision++;
     // Public reads must stay responsive while a playback/account command waits.
     const publicRead=message.action==='channels'||message.action==='config';
     const result=publicRead?command(message):chain.catch(()=>{}).then(()=>command(message));
     if(!publicRead)chain=result;
-    result.then(value=>respond({ok:true,value}),error=>respond({ok:false,error:error.message}));
+    result.then(value=>respond({ok:true,value}),error=>respond({ok:false,error:error.message,code:error.code,status:error.status}));
     return true;
   }
   return false;

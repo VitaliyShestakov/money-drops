@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const source=await readFile(new URL('../content.js',import.meta.url),'utf8');
 function tracker(url,{duration=Infinity,hasLiveIndicator=false,hasPlayer=true}={}){
   const player={querySelector:()=>hasLiveIndicator?{}:null};
-  const location=new URL(url),document={title:'Current video <title>',visibilityState:'visible',addEventListener(){},querySelectorAll(){return [{clientWidth:640,clientHeight:360,duration,closest:()=>hasPlayer?player:null,paused:false,ended:false,readyState:4,muted:false,volume:1,currentTime:20,getBoundingClientRect:()=>({width:640,height:360,top:0,left:0,bottom:360,right:640})}];}};
+  const location=new URL(url),document={guest:false,querySelector(){return this.guest?{}:null;},title:'Current video <title>',visibilityState:'visible',addEventListener(){},querySelectorAll(){return [{clientWidth:640,clientHeight:360,duration,closest:()=>hasPlayer?player:null,paused:false,ended:false,readyState:4,muted:false,volume:1,currentTime:20,getBoundingClientRect:()=>({width:640,height:360,top:0,left:0,bottom:360,right:640})}];}};
   let listener;
   const chrome={runtime:{sendMessage:async()=>{},onMessage:{addListener(fn){listener=fn;}}}};
   vm.runInNewContext(source,{location,document,chrome,URL,innerWidth:1000,innerHeight:700,addEventListener(){},setInterval(){},setTimeout(){},clearTimeout(){}});
@@ -34,4 +34,11 @@ test('only live playback on the main channel page is marked live',()=>{
   assert.equal(tracker(stream.location.href,{duration:30}).sample().live,false);
   assert.equal(tracker(stream.location.href,{duration:30,hasLiveIndicator:true}).sample().live,true);
   assert.equal(tracker(stream.location.href,{hasPlayer:false}).sample().live,false);
+});
+test('visible Twitch login controls mark the page as a guest without reading page credentials',()=>{
+  const f=tracker('https://www.twitch.tv/stariy_bog');
+  assert.equal(f.sample().twitchGuest,false);
+  f.document.guest=true;assert.equal(f.sample().twitchGuest,true);
+  f.document.guest=false;assert.equal(f.sample().twitchGuest,false);
+  assert.equal(Object.hasOwn(f.sample(),'twitchAuthenticated'),false,'content script cannot assert a trusted authenticated state');
 });

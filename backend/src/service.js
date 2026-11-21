@@ -7,7 +7,10 @@ export const PLANS = {
 const hash = value => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
 export const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-export function fail(status, message) { throw Object.assign(new Error(message), { status }); }
+export function fail(status, message, publicCode) { throw Object.assign(new Error(message), { status, publicCode }); }
+export function subscriptionRequired() {
+  fail(401, 'Подписка на обязательный канал отсутствует. Подпишитесь в Telegram и войдите заново.', 'telegram_subscription_required');
+}
 export function sameSecret(a, b) {
   if (!a || !b) return false;
   return timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
@@ -15,7 +18,7 @@ export function sameSecret(a, b) {
 const planFor = (user, now) => Number(user.plan_until) > now ? PLANS[user.plan] : PLANS.free;
 const numeric = value => Number(value || 0);
 export function eligibleSample(sample) {
-  if (sample?.platform !== 'Twitch' || sample.live !== true || !twitchChannel(sample.contentKey)) return false;
+  if (sample?.platform !== 'Twitch' || sample.twitchAuthenticated !== true || sample.live !== true || !twitchChannel(sample.contentKey)) return false;
   return sample.playing === true && sample.visible === true && sample.focused === true && sample.audible === true && sample.seeking === false && Number.isFinite(sample.position) && sample.position >= 0;
 }
 const reservedChannels=new Set(['directory','videos','settings','downloads','subscriptions','inventory','search','wallet']);
@@ -89,9 +92,33 @@ export class Service {
   }
   async auth(bearer) {
     if (typeof bearer !== 'string' || bearer.length > 128) fail(401,'Войдите через Telegram.');
-    const row = (await this.db.query('SELECT * FROM auth_sessions WHERE token_hash=$1 AND expires_at>$2', [hash(bearer),this.now()])).rows[0];
+    const row = (await this.db.query(`SELECT s.*,u.telegram_id FROM auth_sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.token_hash=$1 AND s.expires_at>$2`, [hash(bearer),this.now()])).rows[0];
     if (!row) fail(401,'Сессия истекла. Войдите снова.');
+    if (row.revoked_at != null) subscriptionRequired();
     return row;
+  }
+  async revokeTelegramAccess(telegramId, observedAt = this.now()) {
+    await this.db.transaction(async c => {
+      const revoked = await c.query(`UPDATE auth_sessions s SET revoked_at=$2 FROM users u
+        WHERE u.telegram_id=$1 AND s.user_id=u.id AND s.scope='extension'
+          AND s.revoked_at IS NULL AND s.issued_at<=$2 RETURNING s.user_id`, [telegramId,observedAt]);
+      await c.query(`UPDATE auth_challenges SET consumed=true
+        WHERE telegram_id=$1 AND approved AND NOT consumed AND approved_at<=$2`, [telegramId,observedAt]);
+      if (!revoked.rowCount) return;
+      const {user_id}=revoked.rows[0],now=this.now();
+      await this.settle(c,now);
+      await c.query(`UPDATE watch_sessions w SET active=false,eligible=false,reason='stopped',stopped_at=GREATEST(created_at,$2::bigint)
+        WHERE w.user_id=$1 AND w.active AND NOT EXISTS (
+          SELECT 1 FROM auth_sessions s WHERE s.user_id=w.user_id AND s.installation_id=w.installation_id
+            AND s.scope='extension' AND s.revoked_at IS NULL AND s.expires_at>$2
+        )`, [user_id,now]);
+    });
+  }
+  async requireActiveSession(c, auth) {
+    const current = (await c.query('SELECT revoked_at FROM auth_sessions WHERE token_hash=$1 AND expires_at>$2',[auth.token_hash,this.now()])).rows[0];
+    if (current?.revoked_at != null) subscriptionRequired();
+    if (!current) fail(401,'Сессия истекла. Войдите снова.');
   }
   async createChallenge(installationId) {
     if (!uuid(installationId)) fail(400,'Некорректный идентификатор установки.');
@@ -110,14 +137,14 @@ export class Service {
     });
   }
   async approve(code, telegramId) {
-    const r = await this.db.query('UPDATE auth_challenges SET approved=true WHERE code_hash=$1 AND telegram_id=$2 AND expires_at>$3 AND NOT consumed RETURNING id',[hash(code),String(telegramId),this.now()]);
+    const r = await this.db.query('UPDATE auth_challenges SET approved=true,approved_at=$3 WHERE code_hash=$1 AND telegram_id=$2 AND expires_at>$3 AND NOT consumed RETURNING id',[hash(code),String(telegramId),this.now()]);
     return r.rowCount > 0;
   }
-  async issue(c, telegramId, name, installationId) {
+  async issue(c, telegramId, name, installationId, approvedAt) {
     const now = this.now(), authToken = token();
     const user = (await c.query(`INSERT INTO users(id,telegram_id,display_name,created_at) VALUES($1,$2,$3,$4)
       ON CONFLICT(telegram_id) DO UPDATE SET display_name=EXCLUDED.display_name RETURNING id`,[randomUUID(),String(telegramId),name,now])).rows[0];
-    await c.query('INSERT INTO auth_sessions(token_hash,user_id,installation_id,expires_at) VALUES($1,$2,$3,$4)',[hash(authToken),user.id,installationId,now+30*86_400_000]);
+    await c.query('INSERT INTO auth_sessions(token_hash,user_id,installation_id,expires_at,issued_at) VALUES($1,$2,$3,$4,$5)',[hash(authToken),user.id,installationId,now+30*86_400_000,approvedAt??now]);
     return { token: authToken, userId: user.id };
   }
   async poll(id, pollToken) {
@@ -126,7 +153,8 @@ export class Service {
       const row = (await c.query('SELECT * FROM auth_challenges WHERE id=$1 AND poll_hash=$2 FOR UPDATE',[id,hash(pollToken)])).rows[0];
       if (!row || numeric(row.expires_at)<=this.now() || row.consumed) fail(410,'Ссылка входа истекла. Начните заново.');
       if (!row.approved) return { status: row.telegram_id ? 'channel' : 'pending' };
-      const issued = await this.issue(c,row.telegram_id,row.display_name,row.installation_id);
+      // A delayed poll inherits the approval time for membership revocation.
+      const issued = await this.issue(c,row.telegram_id,row.display_name,row.installation_id,numeric(row.approved_at));
       await c.query('UPDATE auth_challenges SET consumed=true WHERE id=$1',[id]);
       return { status: 'ready', ...issued };
     });
@@ -185,6 +213,7 @@ export class Service {
   }
   async start(auth) {
     return this.db.transaction(async c => {
+      await this.requireActiveSession(c,auth);
       const existing = (await c.query('SELECT * FROM watch_sessions WHERE user_id=$1 AND active',[auth.user_id])).rows[0];
       if (existing) {
         if (existing.installation_id!==auth.installation_id) fail(409,'Сессия уже запущена на другом устройстве.');
@@ -195,12 +224,15 @@ export class Service {
       return { id };
     });
   }
-  async stop(auth) {
+  async stop(auth, sessionId = null) {
+    if (sessionId !== null && !uuid(sessionId)) fail(400,'Некорректная сессия.');
     await this.db.transaction(async c=>{
-      await this.settle(c);
-      await c.query(`UPDATE watch_sessions SET active=false,eligible=false,pending_ms=0,pending_weighted_ms=0,reason='stopped',
-        stopped_at=GREATEST(created_at,$3::bigint) WHERE user_id=$1 AND installation_id=$2 AND active`,[auth.user_id,auth.installation_id,this.now()]);
-      await c.query('UPDATE users SET auto_start=false WHERE id=$1',[auth.user_id]);
+      // Coin heartbeats commit earnings in their own transaction. Stop only closes the session.
+      if (!this.coins) await this.settle(c);
+      const stopped = await c.query(`UPDATE watch_sessions SET active=false,eligible=false,pending_ms=0,pending_weighted_ms=0,reason='stopped',
+        stopped_at=GREATEST(created_at,$3::bigint)
+        WHERE user_id=$1 AND installation_id=$2 AND active AND ($4::uuid IS NULL OR id=$4)`,[auth.user_id,auth.installation_id,this.now(),sessionId]);
+      if (sessionId === null || stopped.rowCount) await c.query('UPDATE users SET auto_start=false WHERE id=$1',[auth.user_id]);
     });
   }
   async heartbeat(auth, input) {
@@ -219,7 +251,7 @@ export class Service {
       const bonus=await this.bonusChannel(c,channel);
       const weighted=(continuous?elapsed*planFor(user,now).multiplier*(bonus?Number(bonus.multiplier_milli):1000):0)+numeric(row.weight_remainder);
       const weightedMs=Math.floor(weighted/1000),remainder=weighted%1000;
-      const reason=!sample?.contentKey?'hidden':sample.live!==true||!channel?'not_live':!sample.playing?'paused':!sample?.visible?'hidden':!sample?.focused?'hidden':!sample?.audible?'muted':!progress?'waiting':'playing';
+      const reason=!sample?.contentKey?'hidden':sample.twitchAuthenticated!==true?'twitch_auth_required':sample.live!==true||!channel?'not_live':!sample.playing?'paused':!sample?.visible?'hidden':!sample?.focused?'hidden':!sample?.audible?'muted':!progress?'waiting':'playing';
       await c.query(`UPDATE watch_sessions SET last_seq=$2,last_heartbeat=$3,last_position=$4,content_key=$5,platform=$6,eligible=$7,reason=$8,pending_ms=pending_ms+$9,pending_weighted_ms=pending_weighted_ms+$10,weight_remainder=$11,channel_key=$12 WHERE id=$1`,
         [row.id,input.seq,now,valid?sample.position:null,valid?sample.contentKey:'',valid?sample.platform:row.platform,valid,reason,continuous?elapsed:0,weightedMs,remainder,channel]);
       await this.settle(c,now);

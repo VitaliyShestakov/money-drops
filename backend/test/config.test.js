@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import { configFromEnv, publicApiUrl } from '../src/config.js';
 import { eligibleSample,sameSecret } from '../src/service.js';
 const prod={APP_ENV:'production',API_PUBLIC_URL:'https://api.money-drops.example',DATABASE_URL:'postgresql://prod/db',ADMIN_TOKEN:'production-fixture-key-at-least-32-characters',TELEGRAM_BOT_USERNAME:'money_drops_bot',TELEGRAM_BOT_TOKEN:'fixture-only',TELEGRAM_CHANNEL_ID:'@money_drops_app',TELEGRAM_CHANNEL_URL:'https://t.me/money_drops_app',ALLOWED_ORIGINS:'chrome-extension://'+'a'.repeat(32)};
+test('Telegram channel lists preserve the legacy default and support private invites',()=>{
+  assert.deepEqual(configFromEnv(prod).requiredChannels,[
+    {id:prod.TELEGRAM_CHANNEL_ID,url:prod.TELEGRAM_CHANNEL_URL,title:'Канал MoneyDrops'},
+  ]);
+  const main={id:'@official',url:'https://t.me/official',title:'Основной канал'};
+  const privateChannel={id:-1001234567890,url:'https://t.me/+invite_test'};
+  const config=configFromEnv({...prod,TELEGRAM_CHANNEL_ID:'',TELEGRAM_CHANNEL_URL:'',
+    TELEGRAM_REQUIRED_CHANNELS:JSON.stringify([main,privateChannel])});
+  assert.deepEqual(config.requiredChannels,[main,{...privateChannel,id:String(privateChannel.id),title:'Канал 2'}]);
+  assert.equal(config.channelUrl,main.url);
+  for(const invalid of ['[','[]',JSON.stringify([main,main]),JSON.stringify([{...main,url:'https://other.example/official'}])]){
+    assert.throws(()=>configFromEnv({...prod,TELEGRAM_REQUIRED_CHANNELS:invalid}),/TELEGRAM_REQUIRED_CHANNELS/);
+  }
+});
 test('environments and positive safe budgets are validated',()=>{
   assert.throws(()=>configFromEnv({APP_ENV:'staging'}));
   assert.throws(()=>configFromEnv({REWARD_MONTHLY_MICRO:'-1'}));
@@ -25,8 +39,9 @@ test('API URLs cannot hide credentials, paths or non-HTTP schemes',()=>{
   for(const url of ['javascript:alert(1)','https://user:pass@api.example','https://api.example/v1','https://api.example?key=secret'])assert.throws(()=>publicApiUrl(url,true));
 });
 test('playback requires visible, focused, audible and progressing-capable video',()=>{
-  const sample={platform:'Twitch',live:true,contentKey:'/channel',playing:true,visible:true,focused:true,audible:true,seeking:false,position:12};
+  const sample={platform:'Twitch',twitchAuthenticated:true,live:true,contentKey:'/channel',playing:true,visible:true,focused:true,audible:true,seeking:false,position:12};
   assert.ok(eligibleSample(sample));
+  for(const twitchAuthenticated of [false,undefined,null,'true',1])assert.equal(eligibleSample({...sample,twitchAuthenticated}),false);
   for(const key of ['playing','visible','focused','audible'])assert.equal(eligibleSample({...sample,[key]:false}),false);
   assert.equal(eligibleSample({...sample,seeking:true}),false);
   assert.equal(eligibleSample({...sample,position:NaN}),false);

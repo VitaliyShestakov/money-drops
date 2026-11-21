@@ -28,6 +28,7 @@ services:
       DATABASE_URL: postgresql://money_drops:${POSTGRES_PASSWORD}@postgres:5432/money_drops
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-money_drops_dev_bot}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_REQUIRED_CHANNELS: ${TELEGRAM_REQUIRED_CHANNELS:-}
       TELEGRAM_CHANNEL_ID: ${TELEGRAM_CHANNEL_ID:-@money_drops_app}
       TELEGRAM_CHANNEL_URL: ${TELEGRAM_CHANNEL_URL:-https://t.me/money_drops_app}
       ADMIN_TOKEN: ${ADMIN_TOKEN:?Run npm run dev:setup first}

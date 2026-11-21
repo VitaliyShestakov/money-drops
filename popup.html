@@ -4,14 +4,24 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Money Drops · Монеты просмотра</title>
+  <title>Money Drops · Баллы активности</title>
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/onest-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <div id="app" aria-label="Money Drops"><div class="loading-mark" aria-label="Загрузка Money Drops"></div></div>
+  <div id="app" aria-label="Money Drops">
+    <div class="app-splash" role="status" aria-label="Загрузка Money Drops">
+      <div class="splash-brand" aria-hidden="true">
+        <img src="assets/icon.svg" width="64" height="64" alt="">
+        <span>money<span class="brand-light">drops</span></span>
+        <div class="splash-progress"></div>
+      </div>
+    </div>
+  </div>
   <div id="notifications" role="status" aria-live="polite"></div>
-  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <dialog id="modal" aria-labelledby="modal-title" aria-describedby="modal-description"></dialog>
 </body>
 </html>

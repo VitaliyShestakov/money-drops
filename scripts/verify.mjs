@@ -19,6 +19,29 @@ async function eventually(expression) {
   do { if (await js(expression)) return; await new Promise(r => setTimeout(r, 40)); } while (Date.now() < end);
   throw new Error(`UI condition timed out: ${expression}`);
 }
+async function withDemoStorage(source, ready) {
+  const { identifier } = await browser.send('Page.addScriptToEvaluateOnNewDocument', { source });
+  try {
+    await browser.navigate(await js('location.href'));
+    await eventually(ready);
+  } finally { await browser.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+}
+async function setDemo(overrides) {
+  await withDemoStorage(`(async () => {
+    const key = ${JSON.stringify(key)};
+    const extension = location.protocol === 'chrome-extension:';
+    const stored = extension ? (await chrome.storage.local.get(key))[key] : JSON.parse(localStorage.getItem(key) || 'null');
+    const next = { ...stored, ...${JSON.stringify(overrides)} };
+    if (extension) await chrome.storage.local.set({ [key]: next });
+    else localStorage.setItem(key, JSON.stringify(next));
+  })()`, '!!document.querySelector(".watch-balance")');
+}
+async function resetDemo() {
+  await withDemoStorage(`(async () => {
+    if (location.protocol === 'chrome-extension:') await chrome.storage.local.remove(${JSON.stringify(key)});
+    else localStorage.removeItem(${JSON.stringify(key)});
+  })()`, '!!document.querySelector("[data-action=login]")');
+}
 async function screenshot(name) {
   await js('document.fonts.ready');
   await js('document.querySelector("#notifications").classList.remove("visible")');
@@ -36,7 +59,7 @@ async function layout(label) {
   report.layouts.push({ label, ...metrics });
   check(!metrics.horizontal && metrics.clipped.length === 0, `No horizontal overflow or clipped controls: ${label}`);
   check(metrics.loadedFonts, `Local fonts loaded: ${label}`);
-  if (label.startsWith('home/') || label === 'extension/380') check(metrics.mainContentHeight <= metrics.mainHeight + 1, `Main screen fits popup without scrolling: ${label}`);
+  if (label.startsWith('home/') || label === 'extension/380') check(metrics.mainContentHeight <= metrics.mainHeight + 1, `Home fits without outer scrolling: ${label}`);
 }
 async function protocol(url) {
   const socket = new WebSocket(url);
@@ -70,7 +93,7 @@ try {
   for (const entry of icons) await writeFile(resolve(root, `assets/icon-${entry.size}.png`), Buffer.from(entry.data, 'base64'));
   check(icons.length === 4, 'Chrome rasterized four extension icons');
   if (await js('!!document.querySelector(".watch-balance")')) {
-    await click('[data-screen=settings]'); await click('[data-action=reset-confirm]'); await click('[data-modal=reset]');
+    await resetDemo();
   } else if (await js('!!document.querySelector(".onboarding")')) await click('[data-action=reset-login]');
   await eventually('!!document.querySelector("[data-action=login]")');
   await browser.navigate(preview);
@@ -93,38 +116,42 @@ try {
   await eventually('!!document.querySelector(".watch-balance")');
   await screenshot('02-home'); await layout('home/380');
   check(await js('document.querySelector(".balance-value").textContent === "0,00"'),'Fresh coin demo never imports archived rubles');
-  check(await js('!document.querySelector("[data-screen=wallet], [data-screen=premium], [data-action=withdraw]")'),'Extension exposes only viewing, channels and settings');
+  check(await js('document.querySelector(".session-button.needs-start").textContent.trim() === "Копить баллы" && document.querySelector(".status-ready").textContent.includes("Нажмите «Копить баллы»")'),'Ready viewing highlights the explicit manual collection action');
+  check(await js('!document.querySelector("[data-screen=wallet], [data-screen=premium], [data-action=withdraw]")'),'Extension exposes viewing, channels and settings');
   check(await js('document.querySelector(".twitch-shortcut").href === "https://www.twitch.tv/"'),'Header keeps the Twitch home shortcut');
   await click('[data-action=start]');await eventually('!!document.querySelector(".is-running")');
+  check(await js('!document.querySelector(".needs-start, .status-ready")'),'Starting collection clears the action reminder');
   await new Promise(r=>setTimeout(r,1200));
   check(await js('Number(document.querySelector(".session-number").dataset.value.replace(",","."))>0'),'Coin session counter advances');
   check(await js('document.querySelector(".status-ok .status-title").textContent === "Начисления идут"'),'Healthy playback shows the green accrual status');
   check(await js('document.querySelectorAll(".status-ok .conditions > span").length === 3'),'The status shows all three viewing checks');
   await screenshot('03-coins-running');
-  check(await js('!!document.querySelector(".session-event[data-kind=started] time")'),'Starting records the session time');
+  check(await js('!document.querySelector(".screen-home .session-entry")'),'Home keeps the session controls outside history');
+  await click('.bottom-nav [data-screen=history]');
+  check(await js('!!document.querySelector(".session-entry.is-current time")'),'The history tab displays the current session');
+  await click('.bottom-nav [data-screen=home]');
   check(await js('document.querySelector(".session-autostart[data-action=autostart-plans]").textContent.trim() === ""'),'Locked autostart is a single switch with an accessible name');
   await click('.session-autostart');
   check(await js('document.querySelector("#modal").open'),'Locked autostart explains the subscription');
   await click('[data-modal=close]');
   await click('[data-action=stop]');
-  check(await js('[...document.querySelectorAll(".session-event")].map(row=>row.dataset.kind).join(",")==="stopped,started" && document.querySelectorAll(".session-event time[datetime]").length===2'),'Stopping shows both timestamps in reverse chronological order');
+  await click('.bottom-nav [data-screen=history]');
+  check(await js('document.querySelectorAll(".session-entry").length===1 && !document.querySelector(".session-entry.is-current") && Number(document.querySelector(".entry-amount").firstChild.textContent.replace(",", ".")) > 0'),'Stopping preserves a session with earned coins and duration');
   await screenshot('03-session-history');
+  await click('.bottom-nav [data-screen=home]');
   await click('[data-action=start]');
-  await click('[data-screen=settings]');
-  await js('document.querySelector("#scenario").value="muted";document.querySelector("#scenario").dispatchEvent(new Event("change",{bubbles:true}))');
-  await click('[data-screen=home]');
+  await setDemo({ scenario: 'muted', running: false });
   check(await js('document.querySelector(".status-paused .status-title").textContent === "Пауза" && document.querySelector(".status-reason").textContent.includes("звук")'),'Muted viewing shows the amber pause reason');
   await screenshot('04-coins-paused');
-  await click('[data-screen=settings]');
-  await js('document.querySelector("#scenario").value="offline";document.querySelector("#scenario").dispatchEvent(new Event("change",{bubbles:true}))');
-  await click('[data-screen=home]');
+  await setDemo({ scenario: 'offline', running: false });
   check(await js('document.querySelector(".status-error .status-title").textContent === "Нет соединения"'),'A lost connection shows a red error status');
   await screenshot('04-coins-offline');
   for(const width of [380,320]){
     await browser.viewport(width,580);
-    for(const view of ['home','channels','settings']){await click(`[data-screen=${view}]`);await layout(`${view}/${width}`);}
+    for(const view of ['home','channels','history','settings']){await click(`.bottom-nav [data-screen=${view}]`);await layout(`${view}/${width}`);}
   }
-  await browser.viewport(380,580);await click('[data-screen=settings]');await screenshot('05-coins-settings');
+  await browser.viewport(380,580);
+  await click('[data-screen=settings]');await screenshot('05-coins-settings');
   await click('[data-action=reset-confirm]');await click('[data-modal=reset]');
   await eventually('!!document.querySelector("[data-action=login]")');
   await layout('reset-welcome/380');
@@ -140,7 +167,7 @@ try {
     await js('chrome.storage.local.set({"money-drops-environment":"demo"})');
     await eventually('!!document.querySelector(".watch-balance,.welcome,.onboarding")');
     if (await js('!!document.querySelector(".watch-balance")')) {
-      await click('[data-screen=settings]'); await click('[data-action=reset-confirm]'); await click('[data-modal=reset]');
+      await resetDemo();
     } else if (await js('!!document.querySelector(".onboarding")')) await click('[data-action=reset-login]');
     await eventually('!!document.querySelector("[data-action=login]")');
     check(await js('typeof chrome.storage.local.get === "function" && !document.documentElement.dataset.preview'), 'Actual extension origin and chrome.storage are active');
@@ -149,13 +176,14 @@ try {
     await click('[data-action=start]');
     await eventually('!!document.querySelector(".is-running")');
     await click('[data-action=stop]'); await click('[data-action=start]');
-    await eventually('!!document.querySelector(".is-running") && document.querySelectorAll(".session-event").length === 2');
+    await eventually('!!document.querySelector(".is-running")');
     await screenshot('10-extension-home'); await layout('extension/380');
     await browser.navigate(`chrome-extension://${installed.id}/popup.html?mode=demo`);
     await eventually('!!document.querySelector(".is-running")');
     const stored = await js(`chrome.storage.local.get(${JSON.stringify(key)}).then(v=>v[${JSON.stringify(key)}])`);
     check(stored.auth === 'ready' && stored.running, 'Actual extension storage preserves account and session across popup document reload');
-    check(await js('document.querySelectorAll(".session-event time").length === 2'),'Recent activity survives closing and reopening the popup');
+    await click('.bottom-nav [data-screen=history]');
+    check(await js('document.querySelectorAll(".session-entry time").length >= 1'),'History survives closing and reopening the popup');
     const tab = await control.send('Target.createTarget', { url: preview });
     try {
       const window = await control.send('Browser.getWindowForTarget', { targetId: tab.targetId });
@@ -178,15 +206,26 @@ try {
         const readyDeadline = Date.now() + 5000;
         do {
           geometry = await actualPopup.evaluate('({width:innerWidth,height:innerHeight,ready:!!document.querySelector(".watch-balance"),appHeight:document.querySelector("#app").getBoundingClientRect().height,navBottom:document.querySelector(".bottom-nav")?.getBoundingClientRect().bottom})');
-          if (geometry.ready && geometry.width === 380 && geometry.height === 580) break;
+          if (geometry.ready && geometry.width === 380 && Math.abs(geometry.appHeight - geometry.height) <= 1 && geometry.navBottom <= geometry.height) break;
           await new Promise(resolve => setTimeout(resolve, 80));
         } while (Date.now() < readyDeadline);
         report.extension.popupGeometry = geometry;
         await actualPopup.screenshot(resolve(root, '.qa/11-toolbar-popup.png'));
-        check(geometry.width === 380 && geometry.height <= 580 && geometry.height >= 400 && geometry.ready && geometry.navBottom <= geometry.height && geometry.appHeight <= geometry.height, 'Native toolbar popup has correct width and fits available height with visible navigation');
+        check(geometry.width === 380 && geometry.height === 540 && geometry.height > 0 && geometry.ready && geometry.navBottom <= geometry.height && geometry.appHeight <= geometry.height, 'Native toolbar popup uses the compact shared height with visible navigation');
+        check(await actualPopup.evaluate('Math.abs(document.querySelector(".bottom-nav").getBoundingClientRect().top - document.querySelector(".app-content").getBoundingClientRect().bottom) <= 1'), 'Bottom navigation sits directly after the content region');
+        check(await actualPopup.evaluate('innerHeight - document.querySelector(".bottom-nav").getBoundingClientRect().bottom <= 1'), 'No blank strip below the bottom navigation');
         check(await actualPopup.evaluate('document.querySelector(".watch-delta").getBoundingClientRect().bottom <= document.querySelector(".watch-balance").getBoundingClientRect().bottom - 4'),'Compact native balance card keeps its daily earnings visible');
         check(await actualPopup.evaluate('[...document.querySelectorAll(".viewing-status .conditions > span")].filter(check => check.getClientRects().length > 0).length === 3'),'All viewing checks stay visible in the native popup');
-        check(await actualPopup.evaluate('document.querySelector(".screen-home").scrollHeight <= document.querySelector(".screen-home").clientHeight + 1'),'The native home screen fits with all viewing checks visible');
+        check(await actualPopup.evaluate('document.querySelector(".screen-home").scrollHeight <= document.querySelector(".screen-home").clientHeight + 1'),'The native home screen fits without outer scrolling');
+        const tabHeights = [];
+        for (const view of ['channels', 'settings', 'home']) {
+          await actualPopup.evaluate(`document.querySelector('[data-screen=${view}]').click()`);
+          const current = await actualPopup.evaluate('({height:innerHeight,app:document.querySelector("#app").getBoundingClientRect().height,nav:document.querySelector(".bottom-nav").getBoundingClientRect().bottom})');
+          tabHeights.push({ view, ...current });
+          check(Math.abs(current.height - geometry.height) <= 1 && Math.abs(current.nav - current.height) <= 1 && Math.abs(current.app - current.height) <= 1, `Shared popup height and no bottom gap: ${view}`);
+          await actualPopup.screenshot(resolve(root, `.qa/native-${view}.png`));
+        }
+        report.extension.tabHeights = tabHeights;
         report.screenshots.push('11-toolbar-popup.png');
         report.extension.toolbarAction = 'tested';
         report.extension.popupGeometry = geometry;

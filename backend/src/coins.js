@@ -2,6 +2,8 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeE
 import { Service, PLANS, fail, uuid } from './service.js';
 export const COIN=1_000_000, BASE_COIN_RATE=100*COIN;
 const num=value=>Number(value||0), hash=value=>createHash('sha256').update(value).digest('hex');
+const sessionView = row => ({ id: row.id, startedAt: num(row.created_at), endedAt: row.active ? null : num(row.stopped_at || row.last_heartbeat || row.created_at), active: row.active, elapsedMs: num(row.elapsed_ms), earnedMicro: num(row.earned_micro), channel: row.channel_key || '', rateMicro: row.elapsed_ms > 0 ? Math.round((num(row.earned_micro) * 3_600_000 + num(row.carry)) / (num(row.elapsed_ms) * 10_000)) * 10_000 : null });
+const historySort = new Map([['recent', 'created_at'], ['rate', 'average_rate'], ['earned', 'earned_micro'], ['duration', 'elapsed_ms']]);
 export function weekAt(now){
   const local=new Date(now+3*3_600_000),day=(local.getUTCDay()+6)%7;
   const midnight=Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate())-3*3_600_000;
@@ -29,6 +31,9 @@ const DEFAULT_GROUPS=[
   {name:'Violet Strike · тестовый предмет',rarity:'rare',count:10,costCents:250,exchangeCoins:700}
 ];
 const openingView=row=>({id:row.id,requestKey:row.request_key,period:row.period_id,name:row.name,rarity:row.rarity,state:row.state,priceMicro:num(row.price_micro),exchangeMicro:num(row.exchange_micro),createdAt:num(row.created_at),exchangedAt:num(row.exchanged_at),testOnly:true});
+async function caseLimitUsed(c,userId,periodId){
+  return (await c.query('SELECT 1 FROM case_openings WHERE user_id=$1 AND period_id=$2 AND quota_reset_at IS NULL',[userId,periodId])).rowCount>0;
+}
 export class CoinsService extends Service{
   constructor(...args){super(...args);this.coins=true;}
   async auth(bearer,scope='extension'){
@@ -53,13 +58,37 @@ export class CoinsService extends Service{
     return BASE_COIN_RATE;
   }
   async channels(includeDisabled=false){const result=await super.channels(includeDisabled);return {...result,baseRateMicro:BASE_COIN_RATE,currency:'WATCH_COIN'};}
+  async sessionHistory(auth, params) {
+    const order = historySort.get(params.get('sort')) ?? 'created_at';
+    const query = (params.get('q') ?? '').trim().replace(/^@/, '').toLowerCase().slice(0, 80);
+    const dayStart = Number(params.get('from')), dayEnd = Number(params.get('to'));
+    const hasDay = params.has('from') || params.has('to');
+    const rate = params.get('rate') ?? 'all';
+    const after = params.get('after');
+    const [afterValue, afterId] = after?.split(':') ?? [];
+    if (hasDay && (!params.has('from') || !params.has('to') || !Number.isSafeInteger(dayStart) || !Number.isSafeInteger(dayEnd) || dayEnd <= dayStart)) fail(400, 'Некорректная дата.');
+    if (!['all', 'base', 'boosted'].includes(rate)) fail(400, 'Некорректный фильтр ставки.');
+    if (after !== null && (!/^\d+:[\da-f-]+$/i.test(after) || !Number.isSafeInteger(Number(afterValue)) || !uuid(afterId))) fail(400, 'Некорректная страница истории.');
+    const pageSize = 30;
+    const { rows } = await this.db.query(`WITH sessions AS (
+      SELECT *, CASE WHEN elapsed_ms > 0 THEN ROUND((earned_micro::numeric * 3600000 + carry) / (elapsed_ms::numeric * 10000)) * 10000 ELSE 0 END AS average_rate
+      FROM watch_sessions WHERE user_id=$1 AND economy_version=1 AND platform='Twitch' AND NOT active
+        AND ($2='' OR strpos(lower(channel_key), $2)>0)
+        AND ($3::bigint IS NULL OR (created_at >= $3 AND created_at < $4::bigint))
+    ) SELECT *, ${order} AS sort_value FROM sessions
+    WHERE ($5='all' OR (elapsed_ms>0 AND CASE WHEN $5='base' THEN average_rate <= $6::numeric ELSE average_rate > $6::numeric END))
+      AND ($7::numeric IS NULL OR (${order}, id) < ($7, $8::uuid))
+    ORDER BY ${order} DESC, id DESC LIMIT $9`, [auth.user_id, query, hasDay ? dayStart : null, hasDay ? dayEnd : null, rate, BASE_COIN_RATE, afterValue ?? null, afterId ?? null, pageSize + 1]);
+    const page = rows.slice(0, pageSize), last = page.at(-1);
+    return { sessions: page.map(sessionView), nextCursor: rows.length > pageSize ? `${last.sort_value}:${last.id}` : null };
+  }
   async snapshot(auth){
     return this.db.transaction(c=>this.accountSnapshot(c,auth));
   }
   async accountSnapshot(c,auth){
       const now=this.now();await this.settle(c,now);
       const user=(await c.query('SELECT * FROM users WHERE id=$1',[auth.user_id])).rows[0];
-      const sessions=(await c.query("SELECT * FROM watch_sessions WHERE user_id=$1 AND economy_version=1 AND platform='Twitch' ORDER BY created_at DESC,active DESC,id DESC LIMIT 2",[auth.user_id])).rows;
+      const sessions=(await c.query("SELECT * FROM watch_sessions WHERE user_id=$1 AND economy_version=1 AND platform='Twitch' ORDER BY created_at DESC,active DESC,id DESC LIMIT 100",[auth.user_id])).rows;
       const [session]=sessions;
       const sessionEvents=sessions.flatMap(row=>{
         const started={kind:'started',at:num(row.created_at)};
@@ -78,19 +107,26 @@ export class CoinsService extends Service{
         elapsedMs:num(session?.elapsed_ms),sessionEarnedMicro:num(session?.earned_micro),settledAt:now,projectionUntil:now,carry:0,
         serverBaseRateMicro:BASE_COIN_RATE,serverRateMicro:BASE_COIN_RATE*plan.multiplier*(bonus?num(bonus.multiplier_milli):1000)/1000,planMultiplier:plan.multiplier,channelMultiplier,rewardMultiplier:plan.multiplier*channelMultiplier,
         scenario:'twitch',channelKey:session?.channel_key||'',sessionEvents,
+        sessions:sessions.map(sessionView),
         history:history.map(row=>({id:row.id,type:row.type,amountMicro:num(row.amount_micro),at:num(row.created_at)}))};
   }
   async start(auth){
     return this.db.transaction(async c=>{
+      await this.requireActiveSession(c,auth);
       await c.query("UPDATE watch_sessions SET active=false,eligible=false,reason='archived' WHERE user_id=$1 AND active AND economy_version=0",[auth.user_id]);
       const existing=(await c.query('SELECT * FROM watch_sessions WHERE user_id=$1 AND active',[auth.user_id])).rows[0];
       if(existing){if(existing.installation_id!==auth.installation_id)fail(409,'Сессия уже запущена на другом устройстве.');return {id:existing.id};}
-      const id=randomUUID();await c.query('INSERT INTO watch_sessions(id,user_id,installation_id,created_at,economy_version) VALUES($1,$2,$3,$4,1)',[id,auth.user_id,auth.installation_id,this.now()]);return {id};
+      const id=randomUUID();
+      // Starts can land in the same millisecond. Keep the latest session unambiguous.
+      await c.query(`INSERT INTO watch_sessions(id,user_id,installation_id,created_at,economy_version)
+        SELECT $1,$2,$3,GREATEST($4::bigint,COALESCE(MAX(created_at)+1,$4::bigint)),1
+        FROM watch_sessions WHERE user_id=$2 AND economy_version=1`,[id,auth.user_id,auth.installation_id,this.now()]);
+      return {id};
     });
   }
   async heartbeat(auth,input){
     if(!uuid(input?.id))fail(400,'Некорректная сессия.');
-    if(!(await this.db.query('SELECT id FROM watch_sessions WHERE id=$1 AND user_id=$2 AND economy_version=1',[input.id,auth.user_id])).rowCount)fail(409,'Обновите расширение для начисления монет.');
+    if(!(await this.db.query('SELECT id FROM watch_sessions WHERE id=$1 AND user_id=$2 AND economy_version=1',[input.id,auth.user_id])).rowCount)fail(409,'Обновите расширение для начисления баллов.');
     return super.heartbeat(auth,input);
   }
   async withdraw(){fail(410,'Денежный вывод закрыт.');}
@@ -127,7 +163,7 @@ export class CoinsService extends Service{
   }
   async caseView(c,userId){
     const week=weekAt(this.now()),period=(await c.query('SELECT * FROM case_periods WHERE id=$1',[week.id])).rows[0];
-    const used=!!(await c.query('SELECT id FROM case_openings WHERE user_id=$1 AND period_id=$2',[userId,week.id])).rowCount;
+    const used=await caseLimitUsed(c,userId,week.id);
     const rows=period?(await c.query('SELECT s.* FROM case_slots s LEFT JOIN case_openings o ON o.slot_id=s.id WHERE s.period_id=$1 AND o.id IS NULL ORDER BY s.rarity,s.name,s.id',[week.id])).rows:[];
     const groups=new Map();for(const row of rows){const key=JSON.stringify([row.name,row.rarity,num(row.exchange_micro)]);let group=groups.get(key);if(!group){group={name:row.name,rarity:row.rarity,exchangeMicro:num(row.exchange_micro),count:0};groups.set(key,group);}group.count++;}
     return {id:week.id,title:'Weekly Drop',startsAt:week.start,endsAt:week.end,timezone:'Europe/Moscow',version:period?.version||0,priceMicro:num(period?.price_micro)||1000*COIN,
@@ -148,20 +184,30 @@ export class CoinsService extends Service{
       if(replay)return openingView(replay);
       await this.settle(c);
       const week=weekAt(this.now()),period=(await c.query('SELECT * FROM case_periods WHERE id=$1 FOR UPDATE',[week.id])).rows[0];
-      if(!period?.published)fail(409,'Кейс пока недоступен. Монеты сохранены.');
-      if((await c.query('SELECT id FROM case_openings WHERE user_id=$1 AND period_id=$2',[auth.user_id,week.id])).rowCount)fail(409,'Кейс этой недели уже открыт.');
+      if(!period?.published)fail(409,'Кейс пока недоступен. Баллы сохранены.');
+      if(await caseLimitUsed(c,auth.user_id,week.id))fail(409,'Кейс этой недели уже открыт.');
       if(period.version!==input.version)fail(409,'Состав кейса изменился. Проверьте обновлённые вероятности.');
       const slots=(await c.query('SELECT s.* FROM case_slots s LEFT JOIN case_openings o ON o.slot_id=s.id WHERE s.period_id=$1 AND o.id IS NULL ORDER BY s.id',[week.id])).rows;
-      if(!slots.length)fail(409,'Предметы этой недели закончились. Монеты сохранены.');
+      if(!slots.length)fail(409,'Предметы этой недели закончились. Баллы сохранены.');
       const slot=slots[randomInt(slots.length)];
       if(num(period.allocated_cents)+slot.cost_cents>period.budget_cents)fail(409,'Лимит фонда исчерпан.');
       const charged=await c.query('UPDATE coin_accounts SET balance_micro=balance_micro-$2 WHERE user_id=$1 AND balance_micro>=$2 RETURNING user_id',[auth.user_id,num(period.price_micro)]);
-      if(!charged.rowCount)fail(409,'Недостаточно монет. Продолжайте просмотр.');
+      if(!charged.rowCount)fail(409,'Недостаточно баллов. Продолжайте просмотр.');
       const id=randomUUID(),now=this.now();
       await c.query('INSERT INTO case_openings(id,user_id,period_id,slot_id,request_key,price_micro,exchange_micro,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,auth.user_id,week.id,slot.id,input.requestKey,period.price_micro,slot.exchange_micro,now]);
       await c.query('UPDATE case_periods SET allocated_cents=allocated_cents+$2,version=version+1 WHERE id=$1',[week.id,slot.cost_cents]);
       await c.query("INSERT INTO coin_ledger(id,user_id,type,amount_micro,reference_id,created_at) VALUES($1,$2,'case_open',$3,$4,$5)",[randomUUID(),auth.user_id,-num(period.price_micro),id,now]);
       return openingView({id,user_id:auth.user_id,request_key:input.requestKey,period_id:week.id,name:slot.name,rarity:slot.rarity,state:'owned',price_micro:period.price_micro,exchange_micro:slot.exchange_micro,created_at:now});
+    });
+  }
+  async resetCaseLimit({userId,openingId}){
+    if(!uuid(userId)||!uuid(openingId))fail(400,'Выберите пользователя с использованным лимитом кейсов.');
+    return this.db.transaction(async c=>{
+      const now=this.now(),week=weekAt(now);
+      // Bind a reset to its opening so retrying it cannot release the next opening.
+      const changed=await c.query(`UPDATE case_openings SET quota_reset_at=$4
+        WHERE id=$1 AND user_id=$2 AND period_id=$3 AND quota_reset_at IS NULL`,[openingId,userId,week.id,now]);
+      return {reset:changed.rowCount>0};
     });
   }
   async exchange(auth,id){
@@ -218,7 +264,7 @@ export class CoinsService extends Service{
   }
   async grantCoins(input){
     if(this.config.environment==='production')fail(404,'Тестовое пополнение недоступно в prod.');
-    if(!uuid(input.userId)||!uuid(input.requestKey)||!Number.isSafeInteger(input.coins)||input.coins<1||input.coins>10000)fail(400,'Укажите от 1 до 10 000 тестовых монет.');
+    if(!uuid(input.userId)||!uuid(input.requestKey)||!Number.isSafeInteger(input.coins)||input.coins<1||input.coins>10000)fail(400,'Укажите от 1 до 10 000 тестовых баллов.');
     return this.db.transaction(async c=>{
       if(!(await c.query('SELECT id FROM users WHERE id=$1',[input.userId])).rowCount)fail(404,'Пользователь не найден.');
       const old=(await c.query("SELECT id FROM coin_ledger WHERE user_id=$1 AND reference_id=$2 AND type='test_grant'",[input.userId,input.requestKey])).rowCount;if(old)return {ok:true};

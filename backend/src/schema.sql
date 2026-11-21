@@ -10,12 +10,15 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   token_hash text PRIMARY KEY, user_id uuid REFERENCES users(id) ON DELETE CASCADE,
   installation_id uuid NOT NULL, expires_at bigint NOT NULL
 );
+ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS issued_at bigint NOT NULL DEFAULT 0;
+ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS revoked_at bigint;
 CREATE TABLE IF NOT EXISTS auth_challenges (
   id uuid PRIMARY KEY, code_hash text UNIQUE NOT NULL, poll_hash text NOT NULL,
   installation_id uuid NOT NULL, telegram_id bigint, display_name text,
   approved boolean NOT NULL DEFAULT false, consumed boolean NOT NULL DEFAULT false,
   expires_at bigint NOT NULL
 );
+ALTER TABLE auth_challenges ADD COLUMN IF NOT EXISTS approved_at bigint NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS watch_sessions (
   id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) ON DELETE CASCADE,
   installation_id uuid NOT NULL, active boolean NOT NULL DEFAULT true,
@@ -102,8 +105,13 @@ CREATE TABLE IF NOT EXISTS case_openings (
   price_micro bigint NOT NULL, exchange_micro bigint NOT NULL,
   created_at bigint NOT NULL, exchanged_at bigint,
   FOREIGN KEY(slot_id,period_id) REFERENCES case_slots(id,period_id),
-  UNIQUE(user_id,period_id), UNIQUE(user_id,request_key)
+  UNIQUE(user_id,request_key)
 );
+ALTER TABLE case_openings ADD COLUMN IF NOT EXISTS quota_reset_at bigint;
+CREATE UNIQUE INDEX IF NOT EXISTS case_openings_one_counted_per_period
+  ON case_openings(user_id,period_id) WHERE quota_reset_at IS NULL;
+ALTER TABLE case_openings DROP CONSTRAINT IF EXISTS case_openings_user_id_period_id_key;
+
 CREATE TABLE IF NOT EXISTS miniapp_previews (
   code_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id), expires_at bigint NOT NULL
 );

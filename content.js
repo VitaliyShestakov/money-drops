@@ -20,6 +20,7 @@
 
     return {
       creator,title:clean(document.title),pageUrl:location.href,
+      twitchGuest:!!document.querySelector('[data-a-target="login-button"], [data-a-target="signup-button"]'),
       platform,contentKey:location.pathname,live,
       playing:!!(video&&!video.paused&&!video.ended&&video.readyState>=2),
       visible:!!(video&&document.visibilityState==='visible'&&rect.width>0&&rect.height>0&&rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth),

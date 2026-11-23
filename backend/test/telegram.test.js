@@ -53,7 +53,7 @@ test('activity callbacks acknowledge the click and never approve a login',async(
   assert.match(calls[1].body.text,/недоступно в Telegram/);
   assert.deepEqual(calls[1].body.reply_markup.inline_keyboard,[[{text:'🏠 Все разделы',callback_data:'activities'}]]);
   await bot.handle(callback('activity:plans'));
-  assert.match(calls.at(-1).body.text,/• <b>Free<\/b>[^\n]+\n• <b>Авто<\/b>[^\n]+\n• <b>Буст<\/b>/);
+  assert.match(calls.at(-1).body.text,/• <b>Free<\/b>[^\n]+\n• <b>Буст<\/b>/);
 });
 test('successful subscription verification replaces login buttons with activities',async()=>{
   const {bot,calls}=fixture();await bot.handle(callback('verify:'+code));

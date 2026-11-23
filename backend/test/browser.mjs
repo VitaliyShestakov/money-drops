@@ -35,6 +35,11 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,timeout=20000){const end=Date.now()+timeout;do{if(await fn())return;await wait(250);}while(Date.now()<end);throw new Error('Timed out: '+label);}
 try{
   for(const name of ['manifest.json','popup.html','styles.css','app.js','model.js','background.js','toolbar.js','content.js','client.js','assets'])await cp(join(root,name),join(fixtureRoot,name),{recursive:true});
+  const trackerPath=join(fixtureRoot,'content.js');
+  const tracker=await readFile(trackerPath,'utf8');
+  const pushSample='async function send(){';
+  assert.ok(tracker.includes(pushSample));
+  await writeFile(trackerPath,tracker.replace(pushSample,pushSample+'if(document.documentElement.hasAttribute("data-withhold-playback-pushes"))return;'));
   await writeFile(join(fixtureRoot,'runtime-config.js'),`export const API_URL = ${JSON.stringify(api)};\nexport const BUILD_ENV = ${JSON.stringify(fixtureEnvironment)};\n`);
   const version=await(await fetch((process.env.MONEY_DROPS_DEBUG_URL||'http://127.0.0.1:9237')+'/json/version')).json();control=await protocol(version.webSocketDebuggerUrl);
   const installed=await control.send('Extensions.loadUnpacked',{path:fixtureRoot});
@@ -52,9 +57,9 @@ try{
   await popup.navigate(`chrome-extension://${installed.id}/popup.html?mode=${popupMode}`);
   await until(()=>popup.evaluate('!!document.querySelector(".watch-balance")'),'authenticated dev popup');
   check(await popup.evaluate('document.querySelector(".balance-value").textContent === "0,00"'),label+' popup starts with server balance, never the local demo gift');
-  check(await popup.evaluate('document.querySelector(".demo-label").textContent')===label,label+' environment is visibly labelled');
+  check(await popup.evaluate('!document.querySelector("[data-action=environment]")'),label+' has no environment switch');
   if(production){
-    check(await popup.evaluate('!document.querySelector("[data-action=environment]")'),'Prod ignores demo URL/storage and has no environment switch');
+    check(await popup.evaluate('document.querySelector(".demo-label")?.textContent === "Prod"'),'Prod ignores demo URL/storage and keeps its build label');
     check(await popup.evaluate('!document.querySelector("#environment, #scenario, [data-action=dev-admin]")'),'Prod popup contains no dev tools or demo scenarios');
     await popup.evaluate('document.querySelector("[data-screen=home]").click()');
   }
@@ -161,8 +166,7 @@ try{
   check(await popup.evaluate('document.querySelector(".bonus-channel-details strong").textContent === "Bonus <test>" && !document.querySelector(".bonus-channel-details test")'),'Bonus channel names render as text');
   check(await popup.evaluate('document.querySelector(".bonus-channel-card").href === "https://www.twitch.tv/money_drops_test" && document.querySelector(".bonus-channel-group .bonus-channel-factor").textContent === "×1,5" && document.querySelector(".bonus-channel-group .bonus-channel-rate").textContent === "150"'),'Channel group shows canonical link, multiplier and current Free rate');
   await popup.evaluate('document.querySelector("[data-screen=home]").click()');
-  await popup.evaluate('document.querySelector("[data-action=start]").click()');
-  await until(()=>popup.evaluate('document.querySelector("#notifications").textContent.includes("Войдите в Twitch")'),'start requires a Twitch session');
+  check(await popup.evaluate('!document.querySelector("[data-action=start], [data-action=stop]")'),'The popup has no manual viewing controls');
   check(!(await snapshot()).armed,'An account cannot start viewing before signing into Twitch');
   await popup.close();popup=null;
   page=await connect();await page.viewport(1200,850);
@@ -192,8 +196,8 @@ try{
   let guestPopup;
   await until(async()=>{const targets=await control.send('Target.getTargets',{filter:[{}]});guestPopup=targets.targetInfos.find(t=>t.type==='page'&&t.url===`chrome-extension://${installed.id}/popup.html`);return !!guestPopup;},'guest popup opens');
   popup=await connect(guestPopup.targetId);
-  await until(()=>popup.evaluate('document.querySelector(".status-error .status-title")?.textContent === "Войдите в Twitch"'),'red Twitch login status');
-  check(await popup.evaluate('document.querySelector("[data-action=start]").disabled && !!document.querySelector("[data-action=twitch-login]")'),'Guest viewer has a disabled start button and a clear sign-in action');
+  await until(()=>popup.evaluate('document.querySelector(".status-auth-required .status-title")?.textContent === "Войдите в Twitch"'),'Twitch login status');
+  check(await popup.evaluate('!!document.querySelector("[data-action=twitch-login]")'),'Guest viewer has a clear Twitch sign-in action');
   await popup.screenshot(join(root,'.qa',reportPrefix+'-twitch-login-required.png'));report.screenshots.push(reportPrefix+'-twitch-login-required.png');
   await popup.close();popup=null;await page.send('Page.bringToFront');
   await until(async()=>await badge()==='!','red guest toolbar badge');
@@ -202,13 +206,14 @@ try{
   await until(async()=> (await snapshot()).reason==='twitch_auth_required','server rejects guest playback');
   const guestBalance=(await snapshot()).balanceMicro;await wait(1200);
   check((await snapshot()).balanceMicro===guestBalance && !(await snapshot()).running,'Guest playback cannot earn coins despite a valid app account and active video');
+  await service.stop(await service.auth(auth.token));
   // Synthetic cookie stays inside this isolated Chrome profile; no Twitch credentials are used.
   const twitchCookie='fixture-'+randomUUID();
   const originalHeartbeat=service.heartbeat.bind(service);let wireSample;
   service.heartbeat=async(auth,input)=>{wireSample=input.sample;return originalHeartbeat(auth,input);};
   await page.send('Network.setCookie',{name:'auth-token',value:twitchCookie,url,domain:'.twitch.tv',path:'/',secure:true});
   await until(async()=> (await snapshot()).sessionEarnedMicro>0 && (await snapshot()).running,'real content-script playback heartbeats earn server coins');
-  check(true,'Content script → service worker → API → PostgreSQL accrual works with the popup closed');
+  check(true,'Free viewing starts automatically from the content script and earns server coins with the popup closed');
   check(wireSample.twitchAuthenticated===true && !JSON.stringify(wireSample).includes(twitchCookie),'Only the authenticated boolean reaches the backend; the Twitch cookie is never forwarded');
   await page.send('Network.deleteCookies',{name:'auth-token',domain:'.twitch.tv',path:'/'});
   await until(async()=> (await snapshot()).reason==='twitch_auth_required'&&await badge()==='!','logout immediately pauses viewing',5000);
@@ -302,21 +307,21 @@ try{
   check(await popup.evaluate('Number(document.querySelector(".session-number").dataset.value.replace(",","."))')<=(await snapshot()).sessionEarnedMicro/1e6,'Displayed counter never exceeds server-confirmed earnings');
   await popup.evaluate('window.requestAnimationFrame=originalRequestAnimationFrame;delete globalThis.originalRequestAnimationFrame;');
 
-  check(await popup.evaluate('document.querySelector(".conditions > span:nth-child(2)").classList.contains("condition-ok")'),'Native popup shows the underlying media tab as active');
+  check(await popup.evaluate('document.querySelector(".conditions > .condition:nth-child(2)").classList.contains("condition-ok")'),'Native popup shows the underlying media tab as active');
   await popup.evaluate(`globalThis.counterTrace={last:0,drops:0};globalThis.counterTraceTimer=setInterval(()=>{const value=document.querySelector('.session-number')?.dataset.value;if(!value)return;const amount=Math.round(Number(value.replace(',','.'))*1e6);if(amount<counterTrace.last)counterTrace.drops++;counterTrace.last=amount;},20)`);
 
   await page.evaluate('document.querySelector("video").pause()');
-  await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".viewing-status").textContent.includes("Видео на паузе")'),'paused native popup');
+  await until(async()=>!(await snapshot()).running&&await popup.evaluate('document.querySelector(".status-paused .condition-warning .condition-value")?.textContent === "На паузе"'),'paused native popup');
   const pausedTotals = await snapshot();
   const formatCoins = micro => (Math.floor(micro / 10_000) / 100).toLocaleString('ru-RU', {minimumFractionDigits:2, maximumFractionDigits:2});
   check(JSON.stringify(await popupTotals(popup))===JSON.stringify([formatCoins(pausedTotals.balanceMicro),formatCoins(pausedTotals.todayMicro)]),'Pausing releases the confirmed balance and daily total together');
   await until(async()=>await badge()==='II','paused badge');check(true,'Toolbar badge switches to pause when the video pauses');
-  check(await popup.evaluate('!!document.querySelector(".status-paused .status-dot") && document.querySelector(".status-reason").textContent === "Видео на паузе"'),'Top status explains the video pause with an amber indicator');
+  check(await popup.evaluate('!!document.querySelector(".status-paused .status-symbol") && document.querySelector(".status-reason").textContent === "Возобновите воспроизведение"'),'Top status shows the pause and how to resume playback');
   await worker.send('Runtime.evaluate',{expression:'globalThis.originalTabGet=chrome.tabs.get;chrome.tabs.get=async(...args)=>({...await originalTabGet(...args),active:false});'});
-  await until(()=>popup.evaluate('document.querySelector(".conditions > span:nth-child(2)").classList.contains("condition-warning")'),'inactive condition updates while already paused');
+  await until(()=>popup.evaluate('document.querySelector(".conditions > .condition:nth-child(2)").classList.contains("condition-warning")'),'inactive condition updates while already paused');
   check(true,'Popup refreshes tab activity even when the session remains paused');
   await worker.send('Runtime.evaluate',{expression:'chrome.tabs.get=originalTabGet;delete globalThis.originalTabGet;'});
-  await until(()=>popup.evaluate('document.querySelector(".conditions > span:nth-child(2)").classList.contains("condition-ok")'),'active condition recovers while paused');
+  await until(()=>popup.evaluate('document.querySelector(".conditions > .condition:nth-child(2)").classList.contains("condition-ok")'),'active condition recovers while paused');
   check(true,'Popup clears stale inactive indicators without restarting the session');
   await page.send('Runtime.evaluate',{expression:'document.querySelector("video").play()',awaitPromise:true,userGesture:true});
   await until(async()=>(await snapshot()).running&&await popup.evaluate('!!document.querySelector(".is-running")'),'native popup resumes from pause',2000);
@@ -364,24 +369,22 @@ try{
   await until(()=>popup.evaluate('document.querySelector(".bonus-channel-group .bonus-channel-rate")?.textContent === "300"'),'Boost channel group rate');
   check(true,'Channel list rates include the current paid plan');
   await popup.screenshot(join(root,'.qa',reportPrefix+'-bonus-channels.png'));report.screenshots.push(reportPrefix+'-bonus-channels.png');
-  const sessionCommand=(action,sessionId)=>popup.evaluate(`chrome.runtime.sendMessage(${JSON.stringify({type:'MD_COMMAND',action,sessionId})})`);
-  assert.ok((await sessionCommand('stop',(await snapshot()).sessionId)).ok);
+  const pausedSession=await snapshot();
+  const expiredAt=Date.now()-61_000;
+  await db.query('UPDATE watch_sessions SET last_heartbeat=$1,created_at=$1 WHERE id=$2',[expiredAt,pausedSession.sessionId]);
+  await until(async()=>!(await snapshot()).armed,'a long pause closes the old session');
+  check((await snapshot()).balanceMicro===pausedSession.balanceMicro,'Automatic closure preserves the confirmed balance');
+  await page.evaluate('document.documentElement.setAttribute("data-withhold-playback-pushes","")');
   await page.send('Page.bringToFront');
+  // Let the focus-triggered checks finish while the video is still muted.
+  await wait(750);
   await page.evaluate('document.querySelector("video").muted=false');
-  let stoppedBalance=(await snapshot()).balanceMicro;
-  for(let i=0;i<3;i++){
-    const started=await sessionCommand('start');
-    assert.ok(started.ok,started.error);
-    assert.equal(started.value.balanceMicro,stoppedBalance);
-    await wait(1300);
-    const stopped=await sessionCommand('stop',started.value.sessionId);
-    assert.ok(stopped.ok,stopped.error);
-    assert.equal(stopped.value.sessionId,started.value.sessionId);
-    assert.equal(stopped.value.armed,false);
-    assert.equal(stopped.value.balanceMicro-stoppedBalance,stopped.value.sessionEarnedMicro);
-    stoppedBalance=stopped.value.balanceMicro;
-  }
-  check(true,'Three rapid restarts preserve the committed totals when each session closes');
+  await until(async()=>{
+    await popup.evaluate('chrome.runtime.sendMessage({type:"MD_COMMAND",action:"state"})');
+    const current=await snapshot();
+    return current.sessionId!==pausedSession.sessionId && current.running && current.balanceMicro>pausedSession.balanceMicro;
+  },'unmuting starts a new session with periodic playback messages withheld');
+  check(true,'Popup polling starts and confirms playback while the content script only responds to sample requests');
   await popup.evaluate('chrome.runtime.sendMessage({type:"MD_COMMAND",action:"logout"})');
   await until(async()=>await badge()==='!','login reminder on logout');
   check(true,'Logout shows the toolbar login reminder');

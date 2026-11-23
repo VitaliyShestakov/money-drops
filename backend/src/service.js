@@ -1,8 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 export const PLANS = {
-  free: { name: 'Free', price: 0, multiplier: 1, automatic: false },
-  auto: { name: 'Авто', price: 99, multiplier: 1, automatic: true },
-  boost: { name: 'Буст', price: 299, multiplier: 2, automatic: true }
+  free: { name: 'Free', price: 0, multiplier: 1 },
+  boost: { name: 'Буст', price: 299, multiplier: 2 }
 };
 const hash = value => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
@@ -15,7 +14,7 @@ export function sameSecret(a, b) {
   if (!a || !b) return false;
   return timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
 }
-const planFor = (user, now) => Number(user.plan_until) > now ? PLANS[user.plan] : PLANS.free;
+export const planFor = (user, now) => user.plan === 'boost' && Number(user.plan_until) > now ? PLANS.boost : PLANS.free;
 const numeric = value => Number(value || 0);
 export function eligibleSample(sample) {
   if (sample?.platform !== 'Twitch' || sample.twitchAuthenticated !== true || sample.live !== true || !twitchChannel(sample.contentKey)) return false;
@@ -198,7 +197,7 @@ export class Service {
       const plan = planFor(user,now), own = session?.installation_id===auth.installation_id;
       const bonus=await this.bonusChannel(c,session?.channel_key),channelMultiplier=bonus?Number(bonus.multiplier_milli)/1000:1;
       return {
-        version:1,auth:'ready',channelSubscribed:true,profile:{name:user.display_name},plan:plan===PLANS.free?'free':user.plan,planUntil:numeric(user.plan_until),autoStart:user.auto_start,
+        version:1,auth:'ready',channelSubscribed:true,profile:{name:user.display_name},plan:plan===PLANS.free?'free':user.plan,planUntil:plan===PLANS.free?0:numeric(user.plan_until),autoStart:true,
         balanceMicro:numeric(user.balance_micro),reservedMicro:numeric(user.reserved_micro),todayMicro:today,totalEarnedMicro:totalEarned,
         sessionId:session?.id||null,lastSeq:session?.last_seq||0,running:!!(own&&session.active&&session.eligible&&session.reason==='playing'&&now-numeric(session.last_heartbeat)<=this.config.sessionTtlMs),
         armed:!!(own&&session.active),otherInstallation:!!(session?.active&&!own),reason:session?.reason||'waiting',
@@ -229,10 +228,9 @@ export class Service {
     await this.db.transaction(async c=>{
       // Coin heartbeats commit earnings in their own transaction. Stop only closes the session.
       if (!this.coins) await this.settle(c);
-      const stopped = await c.query(`UPDATE watch_sessions SET active=false,eligible=false,pending_ms=0,pending_weighted_ms=0,reason='stopped',
+      await c.query(`UPDATE watch_sessions SET active=false,eligible=false,pending_ms=0,pending_weighted_ms=0,reason='stopped',
         stopped_at=GREATEST(created_at,$3::bigint)
         WHERE user_id=$1 AND installation_id=$2 AND active AND ($4::uuid IS NULL OR id=$4)`,[auth.user_id,auth.installation_id,this.now(),sessionId]);
-      if (sessionId === null || stopped.rowCount) await c.query('UPDATE users SET auto_start=false WHERE id=$1',[auth.user_id]);
     });
   }
   async heartbeat(auth, input) {
@@ -252,23 +250,19 @@ export class Service {
       const weighted=(continuous?elapsed*planFor(user,now).multiplier*(bonus?Number(bonus.multiplier_milli):1000):0)+numeric(row.weight_remainder);
       const weightedMs=Math.floor(weighted/1000),remainder=weighted%1000;
       const reason=!sample?.contentKey?'hidden':sample.twitchAuthenticated!==true?'twitch_auth_required':sample.live!==true||!channel?'not_live':!sample.playing?'paused':!sample?.visible?'hidden':!sample?.focused?'hidden':!sample?.audible?'muted':!progress?'waiting':'playing';
+      // Paused samples update the status without keeping a coin session open indefinitely.
+      const heartbeatAt = this.coins && !valid ? numeric(row.last_heartbeat) : now;
       await c.query(`UPDATE watch_sessions SET last_seq=$2,last_heartbeat=$3,last_position=$4,content_key=$5,platform=$6,eligible=$7,reason=$8,pending_ms=pending_ms+$9,pending_weighted_ms=pending_weighted_ms+$10,weight_remainder=$11,channel_key=$12 WHERE id=$1`,
-        [row.id,input.seq,now,valid?sample.position:null,valid?sample.contentKey:'',valid?sample.platform:row.platform,valid,reason,continuous?elapsed:0,weightedMs,remainder,channel]);
+        [row.id,input.seq,heartbeatAt,valid?sample.position:null,valid?sample.contentKey:'',valid?sample.platform:row.platform,valid,reason,continuous?elapsed:0,weightedMs,remainder,channel]);
       await this.settle(c,now);
       return { accepted:true,eligible:valid&&progress };
     });
   }
-  async setAuto(auth, value) {
-    if (typeof value!=='boolean') fail(400,'Некорректная настройка.');
-    const user=(await this.db.query('SELECT * FROM users WHERE id=$1',[auth.user_id])).rows[0];
-    if (value&&!planFor(user,this.now()).automatic) fail(403,'Автозапуск доступен с подпиской.');
-    await this.db.query('UPDATE users SET auto_start=$2 WHERE id=$1',[auth.user_id,value]);
-  }
   async grantPlan(userId, plan) {
-    if (!uuid(userId)||!PLANS[plan]) fail(400,'Некорректный тариф.');
+    if (!uuid(userId)||(plan!=='free'&&plan!=='boost')) fail(400,'Некорректный тариф.');
     await this.db.transaction(async c=>{
       await this.settle(c);
-      await c.query('UPDATE users SET plan=$2,plan_until=$3,auto_start=$4 WHERE id=$1',[userId,plan,plan==='free'?0:this.now()+30*86_400_000,plan!=='free']);
+      await c.query('UPDATE users SET plan=$2,plan_until=$3 WHERE id=$1',[userId,plan,plan==='free'?0:this.now()+30*86_400_000]);
       await c.query("UPDATE watch_sessions SET last_heartbeat=$2,last_position=NULL,eligible=false,reason='waiting' WHERE user_id=$1 AND active",[userId,this.now()]);
     });
   }

@@ -12,16 +12,18 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <div id="app" aria-label="Money Drops">
-    <div class="app-splash" role="status" aria-label="Загрузка Money Drops">
-      <div class="splash-brand" aria-hidden="true">
-        <img src="assets/icon.svg" width="64" height="64" alt="">
-        <span>money<span class="brand-light">drops</span></span>
-        <div class="splash-progress"></div>
+  <div class="popup-frame">
+    <div id="app" aria-label="Money Drops">
+      <div class="app-splash" role="status" aria-label="Загрузка Money Drops">
+        <div class="splash-brand" aria-hidden="true">
+          <img src="assets/icon.svg" width="64" height="64" alt="">
+          <span>money<span class="brand-light">drops</span></span>
+          <div class="splash-progress"></div>
+        </div>
       </div>
     </div>
+    <div id="notifications" role="status" aria-live="polite"></div>
   </div>
-  <div id="notifications" role="status" aria-live="polite"></div>
   <dialog id="modal" aria-labelledby="modal-title" aria-describedby="modal-description"></dialog>
 </body>
 </html>

@@ -38,12 +38,44 @@ test('dev and prod extension artifacts have isolated identity, API permissions a
     await assert.rejects(buildExtension('production','http://127.0.0.1:3000',dir));
   }finally{await rm(dir,{recursive:true,force:true});}
 });
-test('prod client ignores demo URL/storage and rejects switching to development',async()=>{
+test('prod client ignores a demo URL',async()=>{
   const source=(await readFile(new URL('../client.js',import.meta.url),'utf8')).replace("import { API_URL, BUILD_ENV } from './runtime-config.js';", "const API_URL='https://api.money-drops.example', BUILD_ENV='production';");
   const previous=globalThis.location;
   globalThis.location={protocol:'chrome-extension:',href:'chrome-extension://'+'a'.repeat(32)+'/popup.html?mode=demo'};
   try{
     const client=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
-    assert.equal(await client.environment(),'production');await assert.rejects(client.setEnvironment('demo'));await assert.rejects(client.setEnvironment('development'));
+    assert.equal(await client.environment(),'production');
   }finally{if(previous===undefined)delete globalThis.location;else globalThis.location=previous;}
+});
+
+test('opening the normal dev popup clears the old demo preference and still allows an explicit demo preview', async () => {
+  const source = (await readFile(new URL('../client.js', import.meta.url), 'utf8'))
+    .replace("import { API_URL, BUILD_ENV } from './runtime-config.js';", "const API_URL='http://127.0.0.1:3000', BUILD_ENV='development';");
+  const previousLocation = globalThis.location, previousChrome = globalThis.chrome;
+  const url = `chrome-extension://${'a'.repeat(32)}/popup.html`;
+  const storage = { 'money-drops-environment': 'demo', 'money-drops-coins-demo-v2': { balanceMicro: 100 } };
+  globalThis.location = { protocol: 'chrome-extension:', href: `${url}?mode=demo` };
+  delete globalThis.chrome;
+  try {
+    const client = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    globalThis.chrome = { storage: { local: {
+      get: async key => ({ [key]: storage[key] }),
+      remove: async key => { delete storage[key]; },
+    } } };
+    assert.equal(await client.environment(), 'demo');
+    assert.equal(storage['money-drops-environment'], 'demo');
+    globalThis.location.href = url;
+    assert.equal(await client.environment(), 'development');
+    assert.equal(storage['money-drops-environment'], undefined);
+    storage['money-drops-environment'] = 'demo';
+    globalThis.location.href = `${url}?mode=dev`;
+    assert.equal(await client.environment(), 'development');
+    assert.equal(storage['money-drops-environment'], undefined);
+    assert.equal(storage['money-drops-coins-demo-v2'].balanceMicro, 100);
+  } finally {
+    if (previousLocation === undefined) delete globalThis.location;
+    else globalThis.location = previousLocation;
+    if (previousChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previousChrome;
+  }
 });

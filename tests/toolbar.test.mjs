@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toolbarBadge, needsManualStart, viewingStatus } from '../toolbar.js';
+import { toolbarBadge, viewingStatus } from '../toolbar.js';
 const active={authenticated:true,state:{armed:true,running:true,balanceMicro:12_480_000},media:{tabId:7,twitchAuthenticated:true,live:true,playing:true,visible:true,focused:true,audible:true,seeking:false},proofTabId:7,proofAt:100000,now:105000};
 test('toolbar confirms active playback and includes the actual balance in its tooltip',()=>{
   const view=toolbarBadge(active);assert.equal(view.text,'✔');assert.equal(view.color,'#15803d');assert.match(view.title,/Начисления идут/);assert.match(view.title,/Баллы активности — 12,48/);
@@ -17,29 +17,25 @@ test('toolbar cannot show green for stale proof, a different tab or ineligible p
     assert.ok(view.title.includes(reason));
   }
 });
-test('toolbar requests login on logout, manual collection on stop, and separates demo and errors',()=>{
+test('toolbar requests login on logout, automatically confirms viewing, and separates demo and errors',()=>{
   const guest=toolbarBadge({...active,authenticated:false});assert.equal(guest.text,'!');assert.doesNotMatch(guest.title,/12,48/);
   const stopped=toolbarBadge({...active,state:{...active.state,armed:false,running:false}});
-  assert.equal(stopped.text,'!');assert.equal(stopped.outline,true);assert.match(stopped.title,/Копить баллы/);
+  assert.equal(stopped.text,'II');assert.match(stopped.title,/Подтверждаем просмотр/);
   assert.equal(toolbarBadge({...active,demo:true}).text,'D');assert.doesNotMatch(toolbarBadge({...active,demo:true}).title,/12,48/);
   const offline=toolbarBadge({...active,offline:true});assert.equal(offline.text,'!');assert.match(offline.title,/Нет связи/);
   assert.equal(toolbarBadge({...active,state:{...active.state,otherInstallation:true}}).text,'II');
 });
-test('manual collection reminder requires every viewing condition and never competes with autostart',()=>{
-  const state={armed:false,running:false,plan:'free',autoStart:true};
-  assert.equal(needsManualStart(state,active.media,active.now),true);
-  for(const key of ['twitchAuthenticated','live','playing','visible','focused','audible']){
-    for(const value of [false,undefined])assert.equal(needsManualStart(state,{...active.media,[key]:value},active.now),false,key);
+test('eligible playback waits for confirmation on both tiers even with a saved opt-out',()=>{
+  for(const plan of ['free','boost']){
+    const state={armed:false,running:false,plan,autoStart:false};
+    assert.equal(viewingStatus(state,active.media).kind,'waiting');
+    for(const key of ['twitchAuthenticated','live','playing','visible','focused','audible']){
+      assert.notEqual(viewingStatus(state,{...active.media,[key]:false}).kind,'waiting',key);
+    }
+    assert.equal(viewingStatus(state,{...active.media,seeking:true}).kind,'paused');
+    assert.equal(viewingStatus({...state,otherInstallation:true},active.media).kind,'paused');
+    assert.equal(viewingStatus({...state,serverError:true},active.media).kind,'error');
   }
-  assert.equal(needsManualStart(state,{...active.media,seeking:true},active.now),false);
-  for(const override of [{armed:true},{running:true},{otherInstallation:true},{serverError:'offline'}])assert.equal(needsManualStart({...state,...override},active.media,active.now),false);
-  for(const plan of ['auto','boost']){
-    const paid={...state,plan,planUntil:active.now+10000};
-    assert.equal(needsManualStart(paid,active.media,active.now),false);
-    assert.equal(needsManualStart({...paid,autoStart:false},active.media,active.now),true);
-    assert.equal(needsManualStart({...paid,planUntil:active.now-1},active.media,active.now),true);
-  }
-  assert.equal(needsManualStart(undefined,active.media,active.now),false);
 });
 
 const bonus={...active,state:{...active.state,channelKey:'stariy_bog',channelMultiplier:1.5,serverRateMicro:150000000},media:{...active.media,contentKey:'/stariy_bog'}};
@@ -59,7 +55,7 @@ test('pause, stale proof, errors, demo and logout always override the bonus mark
   assert.equal(toolbarBadge({...bonus,offline:true}).text,'!');
   assert.equal(toolbarBadge({...bonus,demo:true}).text,'D');
   assert.equal(toolbarBadge({...bonus,authenticated:false}).text,'!');
-  assert.equal(toolbarBadge({...bonus,state:{...bonus.state,armed:false,running:false}}).text,'!');
+  assert.equal(toolbarBadge({...bonus,state:{...bonus.state,armed:false,running:false}}).text,'II');
 });
 test('guest and unverified Twitch viewers always get a red login status',()=>{
   for(const twitchAuthenticated of [false,undefined,null,'true']){
@@ -82,7 +78,7 @@ test('stopped sessions retain every popup warning on the toolbar',()=>{
   ];
   for(const [override,reason] of cases){
     const media={...active.media,...override};
-    const popup=viewingStatus(state,media,active.now);
+    const popup=viewingStatus(state,media);
     const badge=toolbarBadge({...active,state,media});
     assert.equal(popup.kind,'paused');assert.equal(popup.reason,reason);
     assert.equal(badge.text,'II');assert.equal(badge.color,'#b45309');

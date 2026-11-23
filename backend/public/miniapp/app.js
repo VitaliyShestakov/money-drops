@@ -33,7 +33,32 @@ function historyPage(){
  const labels={earning:'За просмотр',case_open:'Открытие Weekly Drop',skin_exchange:'Обмен предмета',test_grant:'Тестовое пополнение администратором'};
  return `<section class="page-intro"><span class="eyebrow">ВСЁ ПОД КОНТРОЛЕМ</span><h1>История баллов</h1><p>Только подтверждённые сервером операции.</p></section><div class="history-list">${state.history.length?state.history.map(item=>`<article class="history-row"><span class="history-icon">${icon(item.type==='earning'?'bolt':item.type==='case_open'?'case':'coin')}</span><div><strong>${labels[item.type]||'Операция'}</strong><small>${date(item.at)}</small></div><b class="${item.amountMicro>0?'positive':''}">${item.amountMicro>0?'+':''}${coins(item.amountMicro)} ◈</b></article>`).join(''):'<div class="empty">История появится после первого просмотра.</div>'}</div>`;
 }
-function profilePage(){return `<section class="page-intro"><span class="eyebrow">MONEY DROPS</span><h1>${esc(state.profile.name)}</h1><p>Общий аккаунт с расширением. Баллы активности — <strong class="coin-balance">${coins(state.balanceMicro)}</strong>.</p></section><section class="profile-info"><h2>Как это работает</h2><ol><li>Смотрите Twitch с расширением.</li><li>Копите баллы: 100 в час по базовой ставке.</li><li>Открывайте один кейс в неделю, пока есть запас.</li><li>Оставляйте дроп или меняйте его на баллы.</li></ol><p>Бонус канала перемножается с Бустом: ×1,5 ×2 = ×3. Шансы в одинаковом кейсе равны для всех.</p></section><div class="section-title"><h2>Ваш режим просмотра</h2><span class="pill">${esc({free:'Free',auto:'Авто',boost:'Буст'}[state.plan])}</span></div><div class="plan-grid">${[['auto','Авто',99,'Автозапуск сессий','100 баллов/час'],['boost','Буст',299,'Автозапуск и баллы ×2','200 баллов/час']].map(([id,name,price,benefit,rate])=>`<article class="plan ${id==='boost'?'boost':''}"><span class="plan-icon">${icon('bolt')}</span><h3>${name}</h3><p>${benefit}<br>${rate} без бонуса канала</p><strong>${price} ₽ <small>/ 30 дней</small></strong><button class="secondary" data-action="plan" ${state.plan===id?'disabled':''}>${state.plan===id?'Подключено':'Подробнее'}</button></article>`).join('')}</div><div class="info">Оплата отключена. Тестовый тариф выдаёт администратор. Подписка не увеличивает недельный лимит и не гарантирует наличие кейсов.</div><button class="text-button logout" data-action="logout">Выйти из Mini App</button>`;}
+function profilePage(){
+  const hasBoost=state.plan==='boost';
+  return `<section class="page-intro">
+    <span class="eyebrow">MONEY DROPS</span><h1>${esc(state.profile.name)}</h1>
+    <p>Общий аккаунт с расширением. Баллы активности — <strong class="coin-balance">${coins(state.balanceMicro)}</strong>.</p>
+  </section>
+  <section class="profile-info">
+    <h2>Как это работает</h2>
+    <ol>
+      <li>Смотрите прямой эфир Twitch со звуком в активной вкладке.</li>
+      <li>Баллы начисляются автоматически. Базовая ставка — 100 баллов в час.</li>
+      <li>Открывайте один кейс в неделю, пока есть запас.</li>
+      <li>Оставляйте дроп или меняйте его на баллы.</li>
+    </ol>
+    <p>Бонус канала перемножается с Бустом: ×1,5 ×2 = ×3. Шансы в одинаковом кейсе равны для всех.</p>
+  </section>
+  <div class="section-title"><h2>Ваш тариф</h2><span class="pill">${hasBoost?'Буст':'Free'}</span></div>
+  <div class="plan-grid"><article class="plan boost">
+    <span class="plan-icon">${icon('bolt')}</span><h3>Буст ×2</h3>
+    <p>200 баллов в час без бонуса канала</p>
+    <strong>299 ₽ <small>/ 30 дней</small></strong>
+    <button class="secondary" data-action="plan" ${hasBoost?'disabled':''}>${hasBoost?'Подключено':'Подробнее'}</button>
+  </article></div>
+  <div class="info">Оплата отключена. Тестовый тариф выдаёт администратор. Подписка не увеличивает недельный лимит и не гарантирует наличие кейсов.</div>
+  <button class="text-button logout" data-action="logout">Выйти из Mini App</button>`;
+}
 function dialog(html){modal.innerHTML=html;modal.showModal();}
 async function refresh(force=false){
  if(refreshing||busy||!token)return;refreshing=true;
@@ -61,7 +86,7 @@ root.addEventListener('click',async event=>{
  const action=button.dataset.action;
  if(action==='open')return openCase();if(action==='retry')return openCase(true);if(action==='refresh')return refresh(true);
  if(action==='exchange-confirm'){const item=state.inventory.find(x=>x.id===button.dataset.id&&x.state==='owned');if(item)dialog(`<h2>Обменять предмет?</h2><p>${esc(item.name)}</p><p>Получите ${pointAmount(item.exchangeMicro)}. Предмет исчезнет из инвентаря. Недельный лимит открытия сохранится.</p><button class="primary" data-modal="exchange" data-id="${item.id}">Обменять на ${coins(item.exchangeMicro)} ◈</button><button class="text-button" data-modal="close">Оставить предмет</button>`);}
- if(action==='plan')dialog('<h2>Подписки в тестовом режиме</h2><p>Оплата ещё не подключена. «Авто» и «Буст» выдаёт администратор через dev-админку. Деньги не списываются.</p><button class="primary" data-modal="close">Понятно</button>');
+ if(action==='plan')dialog('<h2>Буст в тестовом режиме</h2><p>Оплата ещё не подключена. «Буст» выдаёт администратор через dev-админку. Деньги не списываются.</p><button class="primary" data-modal="close">Понятно</button>');
  if(action==='logout'){try{await api('logout',{});}catch{}sessionStorage.removeItem(key);sessionStorage.removeItem(key+'-pending');token='';state=null;pending=null;entry('Вы вышли. Откройте новую ссылку из админки или зайдите через Telegram.');}
 });
 modal.addEventListener('click',event=>{const button=event.target.closest('[data-modal]');if(!button||button.disabled||busy)return;if(button.dataset.modal==='exchange')return exchange(button.dataset.id);modal.close();if(button.dataset.modal==='inventory'){screen='inventory';shell();}});

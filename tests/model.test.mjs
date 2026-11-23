@@ -1,16 +1,41 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {initialState,update,settle,isAuto,rateMicro,MICRO,sessionTime,sessionMicro,sessionAmount,remoteCounterState,viewingCounters,COIN_CATCH_UP_MS} from '../model.js';
+import {initialState,update,settle,rateMicro,MICRO,sessionTime,sessionMicro,sessionAmount,remoteCounterState,viewingCounters,COIN_CATCH_UP_MS} from '../model.js';
 const base=1_800_000_000_000;
 function ready(){let state=update(initialState(base),{type:'login'},base);state=update(state,{type:'join'},base);return update(state,{type:'verify'},base);}
-const paid=(plan='auto')=>({...ready(),plan,planUntil:base+30*86400000});
 test('new demo uses a separate zero coin balance and subscription verification still gates access',()=>{assert.equal(initialState(base).currency,'WATCH_COIN');assert.equal(initialState(base).balanceMicro,0);assert.equal(update(update(initialState(base),{type:'login'},base),{type:'verify'},base).auth,'channel');assert.equal(ready().auth,'ready');});
-test('100 coins per hour requires viewing and a manual start on Free',()=>{const state=ready();assert.equal(settle(state,base+3600000).balanceMicro,0);const active=update(state,{type:'start'},base);assert.equal(settle(active,base+3600000).balanceMicro,100*MICRO);});
-test('tiny viewing intervals and persistence do not lose coin fractions',()=>{let state=update(ready(),{type:'start'},base);for(let i=1;i<=3600;i++)state=settle(JSON.parse(JSON.stringify(state)),base+i*1000);assert.equal(state.balanceMicro,100*MICRO);assert.equal(state.carry,0);});
-test('blocked scenarios freeze coins and Auto resumes only under eligible conditions',()=>{for(const scenario of ['muted','paused','hidden','offline']){let state=update(paid(),{type:'scenario',value:scenario},base);assert.equal(state.running,false);state=settle(state,base+60000);assert.equal(state.balanceMicro,0);state=update(state,{type:'scenario',value:'twitch'},base+60000);assert.equal(state.running,true);}});
-test('server-issued plan fixtures give 100/200 coins; disabling Auto and expiry stop automatic viewing',()=>{const auto=settle(paid(),base),boost=settle(paid('boost'),base);assert.equal(rateMicro(auto,base),100*MICRO);assert.equal(rateMicro(boost,base),200*MICRO);assert.equal(settle(auto,base+3600000).balanceMicro,100*MICRO);assert.equal(settle(boost,base+3600000).balanceMicro,200*MICRO);const off=update(auto,{type:'autostart',value:false},base+1000);assert.equal(off.running,false);const expired=settle(boost,boost.planUntil);assert.equal(expired.plan,'free');assert.equal(expired.running,false);assert.equal(isAuto(expired,boost.planUntil),false);});
+test('eligible Free viewing automatically earns 100 coins per hour',()=>{
+  const state=ready();
+  assert.equal(state.running,true);
+  assert.equal(settle(state,base+3600000).balanceMicro,100*MICRO);
+});
+test('tiny viewing intervals and persistence do not lose coin fractions',()=>{let state=ready();for(let i=1;i<=3600;i++)state=settle(JSON.parse(JSON.stringify(state)),base+i*1000);assert.equal(state.balanceMicro,100*MICRO);assert.equal(state.carry,0);});
+test('blocked scenarios freeze coins and eligible Free viewing resumes automatically',()=>{
+  for(const scenario of ['muted','paused','hidden','offline']){
+    let state=update(ready(),{type:'scenario',value:scenario},base);
+    assert.equal(state.running,false);
+    state=settle(state,base+60000);
+    assert.equal(state.balanceMicro,0);
+    state=update(state,{type:'scenario',value:'twitch'},base+60000);
+    assert.equal(state.running,true);
+  }
+});
+test('legacy Auto uses the Free rate and Boost expiry does not interrupt automatic viewing',()=>{
+  const legacy=settle({...ready(),plan:'auto',autoStart:false},base);
+  assert.equal(legacy.running,true);
+  assert.equal(legacy.plan,'free');
+  assert.equal(settle(legacy,base+3600000).balanceMicro,100*MICRO);
+  const boost={...ready(),plan:'boost',planUntil:base+3600000};
+  assert.equal(rateMicro(boost,base),200*MICRO);
+  assert.equal(settle(boost,base+3600000).balanceMicro,200*MICRO);
+  const expired=settle(boost,base+7200000);
+  assert.equal(expired.balanceMicro,300*MICRO);
+  assert.equal(expired.plan,'free');
+  assert.equal(expired.running,true);
+  assert.equal(expired.sessionId,boost.sessionId);
+});
 test('viewing model cannot buy a subscription or spend coins on withdrawn cash',()=>{const state=ready();assert.equal(update(state,{type:'subscribe',plan:'boost'},base).plan,'free');assert.equal(update(state,{type:'withdraw',wallet:'41001234567890'},base).balanceMicro,0);});
-test('counter projects demo coin fractions without mutating confirmed state and freezes on stop',()=>{const state=update(ready(),{type:'start'},base),copy=structuredClone(state);assert.equal(sessionAmount(sessionMicro(state,base+120)),'0,00');assert.deepEqual(state,copy);const stopped=update(state,{type:'stop'},base+4200);assert.equal(sessionMicro(stopped,base+60000),sessionMicro(stopped,base+4200));assert.equal(sessionAmount(10_123_456),'10,12');assert.equal(sessionAmount(999_999),'0,99');assert.equal(sessionAmount(1_000_000),'1,00');assert.equal(sessionTime(25*3600000+61000),'25:01:01');});
+test('counter projects demo coin fractions without mutating confirmed state and freezes on pause',()=>{const state=ready(),copy=structuredClone(state);assert.equal(sessionAmount(sessionMicro(state,base+120)),'0,00');assert.deepEqual(state,copy);const stopped=update(state,{type:'scenario',value:'paused'},base+4200);assert.equal(sessionMicro(stopped,base+60000),sessionMicro(stopped,base+4200));assert.equal(sessionAmount(10_123_456),'10,12');assert.equal(sessionAmount(999_999),'0,99');assert.equal(sessionAmount(1_000_000),'1,00');assert.equal(sessionTime(25*3600000+61000),'25:01:01');});
 
 test('the current session rolls confirmed coins while account totals wait for a pause',()=>{
   const first = {sessionId:'one', running:true, sessionEarnedMicro:350_000, balanceMicro:728_350_000, todayMicro:28_350_000, elapsedMs:23_000};
@@ -55,13 +80,13 @@ test('the display clock ticks between snapshots without jumping on receipt and f
   assert.equal(viewingCounters(state, base+10_000).elapsedMs, 28_000);
 });
 
-test('demo account totals remain fixed across saves and update on stop',()=>{
-  const start = update(ready(), {type:'start'}, base);
+test('demo account totals remain fixed across saves and update on pause',()=>{
+  const start = ready();
   const running = settle(JSON.parse(JSON.stringify(start)), base+36_000);
   assert.equal(viewingCounters(running, base+36_000).session, MICRO);
   assert.equal(viewingCounters(running, base+36_000).balance, 0);
   assert.equal(viewingCounters(running, base+36_000).today, 0);
-  const stopped = update(running, {type:'stop'}, base+36_000);
+  const stopped = update(running, {type:'scenario',value:'paused'}, base+36_000);
   assert.equal(viewingCounters(stopped, base+36_000).balance, MICRO);
   assert.equal(viewingCounters(stopped, base+36_000).today, MICRO);
 });
@@ -122,13 +147,13 @@ test('a delayed snapshot or an old freeze cannot roll back the balance after res
   assert.equal(viewingCounters(spend, base+2).balance, 4_150_000);
 });
 
-test('demo session history preserves earned coins and viewing time across stops and new sessions',()=>{
- let state=update(ready(),{type:'start'},base);
- state=update(state,{type:'stop'},base+360000);
+test('demo session history preserves earned coins and viewing time across pauses and automatic restarts',()=>{
+ let state=ready();
+ state=update(state,{type:'scenario',value:'paused'},base+360000);
  assert.equal(state.sessions.length,1);assert.equal(state.sessions[0].earnedMicro,10*MICRO);
  assert.equal(state.sessions[0].elapsedMs,360000);assert.equal(state.sessions[0].active,false);
  assert.equal(state.sessions[0].endedAt,base+360000);
- state=update(state,{type:'start'},base+400000);
+ state=update(state,{type:'scenario',value:'twitch'},base+400000);
  assert.equal(state.sessions.length,2);assert.equal(state.sessions[0].active,true);
  assert.equal(state.sessions[0].earnedMicro,0);assert.equal(state.sessions[1].earnedMicro,10*MICRO);
  state=settle(state,base+460000);

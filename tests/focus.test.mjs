@@ -63,6 +63,23 @@ test('public channel and config reads complete even while the account command qu
   }
 });
 
+test('the channel shortcut opens configured Telegram links and rejects other hosts', async () => {
+  const f = fixture();
+  const opened = [];
+  f.chrome.tabs.create = async ({ url }) => opened.push(url);
+  vm.runInContext('request = async () => ({ channelUrl: configuredChannel })', f.context);
+  const openChannel = () => vm.runInContext('command({ action: "channel" })', f.context);
+
+  for (const channel of ['https://t.me/money_drops_app', 'https://t.me/+private-fixture']) {
+    f.context.configuredChannel = channel;
+    await openChannel();
+    assert.equal(opened.at(-1), channel);
+  }
+  f.context.configuredChannel = 'https://t.me.example.com/money_drops_app';
+  await assert.rejects(openChannel(), /Некорректный адрес канала/);
+  assert.equal(opened.length, 2);
+});
+
 test('live proof from a previous page cannot survive same-tab navigation',async()=>{
   const f=fixture();
   assert.equal((await f.enrich()).live,true);
@@ -95,12 +112,12 @@ test('missing permissions, expired cookies and logout during a cookie read fail 
   f.chrome.cookies.get=async()=>{throw new Error('Permission unavailable');};
   assert.equal((await f.enrich()).twitchAuthenticated,false);
 });
-test('guest Twitch samples cannot autostart a paid plan and stale login proof is stripped from heartbeats',async()=>{
+test('guest Twitch samples cannot start an automatic session and stale login proof is stripped from heartbeats',async()=>{
   const f=fixture(),requests=[];
   f.chrome.storage.local.get=async()=>({'money-drops-dev-auth':'app-fixture-token'});
   f.chrome.storage.session={get:async()=>({}),set:async()=>{}};
   f.chrome.tabs.query=async()=>[f.tab];
-  f.context.fixtureState={armed:false,autoStart:true,plan:'boost',sessionId:'fixture-session'};
+  f.context.fixtureState={armed:false,plan:'free',sessionId:'fixture-session'};
   f.context.fixtureRequest=async(path,body)=>{requests.push({path,body});return path==='/v1/me'?f.context.fixtureState:{accepted:true};};
   vm.runInContext('request=fixtureRequest;notifyPopup=()=>{};toolbarProof=()=>{};',f.context);
   const signedIn=await f.enrich();
@@ -137,35 +154,35 @@ test('toolbar keeps the original full-size icon and lets Chrome overlay each sta
   }
 });
 
-test('stop cancels an unsent playback sample and closes without submitting a final one',async()=>{
+test('Free starts automatically with verified playback and ignores an old opt-out',async()=>{
   const f=fixture(),requests=[];
   f.chrome.tabs.query=async()=>[f.tab];
   f.chrome.storage.local.get=async()=>({'money-drops-dev-auth':{token:'fixture'}});
   f.chrome.storage.session={get:async()=>({}),set:async()=>{}};
-  f.context.fixtureSample={tabId:1,platform:'Twitch',contentKey:'/test_channel',position:8,twitchAuthRevision:0,twitchAuthenticated:true,playing:true,live:true,visible:true,focused:true,audible:true,seeking:false};
-  let releaseRead, readStarted;
-  const firstRead=new Promise(resolve=>{readStarted=resolve;});
-  let armed=true;
-  f.context.fixtureRequest=async(path,body)=>{
-    requests.push({path,body});
-    if(path==='/v1/me'){
-      if(requests.length===1) await new Promise(resolve=>{releaseRead=resolve;readStarted();});
-      return {sessionId:'current',armed};
-    }
-    if(path==='/v1/sessions/stop')armed=false;
-    return {eligible:true};
+  const eligible={tabId:1,platform:'Twitch',contentKey:'/test_channel',position:8,twitchAuthRevision:0,twitchAuthenticated:true,playing:true,live:true,visible:true,focused:true,audible:true,seeking:false};
+  let armed=false,otherInstallation=false;
+  f.context.fixtureRequest=async(path)=>{
+    requests.push(path);
+    if(path==='/v1/sessions/start')armed=true;
+    return {sessionId:'current',plan:'free',autoStart:false,armed,otherInstallation};
   };
-  vm.runInContext('request=fixtureRequest;activeSample=async()=>fixtureSample;enrich=async()=>fixtureSample;toolbarProof=()=>{};',f.context);
-  const listener=f.chrome.runtime.onMessage.listeners[0];
-  const send=(message,sender)=>new Promise(resolve=>listener(message,{...sender,id:'extension'},resolve));
-  const sample=send({type:'MD_SAMPLE',sample:{}},{tab:f.tab,url:f.tab.url});
-  await firstRead;
-  const stop=send({type:'MD_COMMAND',action:'stop',sessionId:'current'},{url:'chrome-extension://extension/popup.html'});
-  releaseRead();
-  assert.equal((await sample).ok,true);
-  assert.equal((await stop).ok,true);
-  assert.deepEqual(requests.map(request=>request.path),['/v1/me','/v1/sessions/stop','/v1/me']);
-  assert.equal(requests[1].body.id,'current');
+  vm.runInContext('request=fixtureRequest;notifyPopup=()=>{};toolbarProof=()=>{};',f.context);
+  const send=sample=>{
+    f.context.fixtureSample=sample;
+    return vm.runInContext('sendHeartbeat(fixtureSample)',f.context);
+  };
+  for(const [field,value] of Object.entries({live:false,playing:false,visible:false,focused:false,audible:false,seeking:true,position:NaN})){
+    await send({...eligible,[field]:value});
+    assert.deepEqual(requests.splice(0),['/v1/me'],field);
+  }
+  otherInstallation=true;
+  await send(eligible);
+  assert.deepEqual(requests.splice(0),['/v1/me']);
+  otherInstallation=false;
+  await send(eligible);
+  assert.deepEqual(requests.splice(0),['/v1/me','/v1/sessions/start','/v1/me','/v1/sessions/heartbeat']);
+  await send(eligible);
+  assert.deepEqual(requests,['/v1/me','/v1/sessions/heartbeat']);
 });
 
 test('revocation clears browser credentials and preserves the re-login notice across popup opens',async()=>{

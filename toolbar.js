@@ -1,34 +1,27 @@
-export function liveBlockReason(media) {
-  if (!media || media.live === true) return '';
+export function liveBlock(media) {
+  if (!media || media.live === true) return null;
   const path = media.contentKey || '';
-  if (/\/clips?(?:\/|$)/i.test(path)) return 'Клипы не засчитываются';
-  if (/\/videos(?:\/|$)/i.test(path)) return 'Записи эфиров не засчитываются';
-  return 'Откройте прямой эфир';
-}
-
-export function needsManualStart(state,media,now=Date.now()) {
-  const automatic=['auto','boost'].includes(state?.plan)&&state.planUntil>now&&state.autoStart===true;
-  return state?.armed===false&&state.running!==true&&!state.otherInstallation&&!state.serverError&&!automatic
-    &&media?.twitchAuthenticated===true&&media.live===true&&media.playing===true&&media.visible===true&&media.focused===true&&media.audible===true&&media.seeking===false;
+  if (/\/clips?(?:\/|$)/i.test(path)) return { code: 'clip', reason: 'Клипы не засчитываются' };
+  if (/\/videos(?:\/|$)/i.test(path)) return { code: 'recording', reason: 'Записи эфиров не засчитываются' };
+  return { code: 'not-live', reason: 'Откройте прямой эфир' };
 }
 
 // Shared by the popup and browser action so their status and reason agree.
-export function viewingStatus(state, media, now = Date.now()) {
-  const paused = reason => ({ kind: 'paused', title: 'Пауза', reason });
-  if (state?.serverError) return { kind: 'error', title: 'Нет связи с сервером' };
-  if (media && media.twitchAuthenticated !== true) return { kind: 'error', title: 'Войдите в Twitch' };
-  if (state?.otherInstallation) return paused('Сессия на другом устройстве');
-  if (!media) return state?.armed ? paused('Откройте Twitch') : { kind: 'idle', title: 'Не запущено', reason: 'Проверьте условия просмотра' };
-  const nonLiveReason = liveBlockReason(media);
-  if (nonLiveReason) return paused(nonLiveReason);
-  if (!media.playing) return paused('Видео на паузе');
-  if (!media.visible || !media.focused) return paused('Вкладка неактивна');
-  if (!media.audible) return paused('Выключен звук');
-  if (media.seeking) return paused('Перемотка видео');
-  if (needsManualStart(state, media, now)) return { kind: 'ready', title: 'Нажмите «Копить баллы»' };
-  if (state?.running) return { kind: 'ok', title: 'Начисления идут' };
-  if (state?.armed) return paused('Подтверждаем просмотр');
-  return { kind: 'idle', title: 'Не запущено', reason: 'Проверьте условия просмотра' };
+export function viewingStatus(state, media) {
+  const paused = (code, reason) => ({ kind: 'paused', code, title: 'Пауза', reason });
+  if (state?.serverError) return { kind: 'error', code: 'server-error', title: 'Нет связи с сервером' };
+  if (media && media.twitchAuthenticated !== true) return { kind: 'error', code: 'twitch-login', title: 'Войдите в Twitch' };
+  if (state?.otherInstallation) return paused('other-device', 'Сессия на другом устройстве');
+  if (!media) return state?.armed ? paused('twitch-closed', 'Откройте Twitch')
+    : { kind: 'idle', code: 'disconnected', title: 'Не запущено', reason: 'Откройте прямой эфир на Twitch' };
+  const nonLive = liveBlock(media);
+  if (nonLive) return paused(nonLive.code, nonLive.reason);
+  if (!media.playing) return paused('video-paused', 'Видео на паузе');
+  if (!media.visible || !media.focused) return paused('tab-inactive', 'Вкладка неактивна');
+  if (!media.audible) return paused('muted', 'Выключен звук');
+  if (media.seeking) return paused('seeking', 'Перемотка видео');
+  if (state?.running) return { kind: 'ok', code: 'active', title: 'Начисления идут' };
+  return { kind: 'waiting', code: 'confirming', title: 'Подтверждаем просмотр' };
 }
 
 export function toolbarBadge({state,media,authenticated=false,demo=false,offline=false,proofAt=0,proofTabId,now=Date.now(),production=false}) {
@@ -38,9 +31,8 @@ export function toolbarBadge({state,media,authenticated=false,demo=false,offline
   if(demo)return view('D','#7c3aed','Демо: начисления имитируются',false);
   if(!authenticated)return view('!','#64748b','Войдите через Telegram',false);
   const fresh=proofAt>0&&now-proofAt<15_000&&now>=proofAt&&media?.tabId===proofTabId;
-  const status=viewingStatus({...state,serverError:offline||state?.serverError,running:!!state?.running&&fresh},media,now);
+  const status=viewingStatus({...state,serverError:offline||state?.serverError,running:!!state?.running&&fresh},media);
   if(status.kind==='error')return view('!','#b91c1c',status.title);
-  if(status.kind==='ready')return {...view('!','#b91c1c',status.title),outline:true};
   if(status.kind==='idle')return view('II','#64748b',status.title+' — '+status.reason);
   if(status.kind==='paused')return view('II','#b45309',status.title+' — '+status.reason);
   if(status.kind==='ok'){
@@ -53,5 +45,5 @@ export function toolbarBadge({state,media,authenticated=false,demo=false,offline
     }
     return view('✔','#15803d','Начисления идут');
   }
-  return view('II','#b45309','Подтверждаем просмотр');
+  return view('II','#b45309',status.title);
 }

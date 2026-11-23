@@ -28,10 +28,12 @@ if(extension&&typeof chrome!=='undefined'){
 }
 export async function environment(){
   if(BUILD_ENV==='production')return 'production';
-  if(new URL(location.href).searchParams.has('mode'))return new URL(location.href).searchParams.get('mode')==='dev'?'development':'demo';
-  return extension?(await chrome.storage.local.get(ENV))[ENV]||'development':localStorage.getItem(ENV)||'demo';
+  const mode=new URL(location.href).searchParams.get('mode');
+  if(mode!==null&&mode!=='dev')return 'demo';
+  if(!extension)return mode==='dev'?'development':localStorage.getItem(ENV)||'demo';
+  if((await chrome.storage.local.get(ENV))[ENV]==='demo')await chrome.storage.local.remove(ENV);
+  return 'development';
 }
-export async function setEnvironment(value){if(BUILD_ENV==='production')throw new Error('Окружение prod-сборки фиксировано.');if(!['development','demo'].includes(value))throw new Error('Неизвестное окружение.');if(extension)await chrome.storage.local.set({[ENV]:value});else localStorage.setItem(ENV,value);location.href=location.pathname;}
 async function request(path,body,method){
   const auth=localStorage.getItem(AUTH);
   const notice=localStorage.getItem(REAUTH);
@@ -76,10 +78,12 @@ export async function remote(action,extra={}){
       const result=await request('/v1/auth/poll',{id:challenge.id,pollToken:challenge.pollToken});
       if(result.status==='ready'){localStorage.setItem(AUTH,result.token);localStorage.removeItem(REAUTH);sessionStorage.removeItem(CHALLENGE);}return {status:result.status};
     }
-    case 'channel':window.open((await request('/v1/config')).channelUrl,'_blank','noopener');return {};
-    case 'start':await request('/v1/sessions/start',{});return request('/v1/me');
-    case 'stop':await request('/v1/sessions/stop',{id:extra.sessionId});return request('/v1/me');
-    case 'autostart':await request('/v1/settings',{autoStart:extra.value},'PATCH');return request('/v1/me');
+    case 'channel': {
+      const {channelUrl}=await request('/v1/config');
+      if(!/^https:\/\/t\.me\/(?:[A-Za-z0-9_]+|(?:\+|joinchat\/)[A-Za-z0-9_-]+)\/?$/.test(channelUrl))throw new Error('Некорректный адрес канала.');
+      window.open(channelUrl,'_blank','noopener');
+      return {};
+    }
     case 'telegram':{const config=await request('/v1/config');if(!/^[A-Za-z0-9_]+$/.test(config.botUsername||''))throw new Error('Бот ещё не настроен.');window.open('https://t.me/'+config.botUsername,'_blank','noopener');return {};}
     case 'admin':if(BUILD_ENV==='production')throw new Error('Команда недоступна.');window.open(API+'/admin','_blank','noopener');return {};
     case 'logout':try{if(localStorage.getItem(AUTH))await request('/v1/logout',{});}finally{localStorage.removeItem(AUTH);sessionStorage.removeItem(CHALLENGE);}return {};

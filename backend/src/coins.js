@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Service, PLANS, fail, uuid } from './service.js';
+import { Service, PLANS, planFor, fail, uuid } from './service.js';
 export const COIN=1_000_000, BASE_COIN_RATE=100*COIN;
 const num=value=>Number(value||0), hash=value=>createHash('sha256').update(value).digest('hex');
 const sessionView = row => ({ id: row.id, startedAt: num(row.created_at), endedAt: row.active ? null : num(row.stopped_at || row.last_heartbeat || row.created_at), active: row.active, elapsedMs: num(row.elapsed_ms), earnedMicro: num(row.earned_micro), channel: row.channel_key || '', rateMicro: row.elapsed_ms > 0 ? Math.round((num(row.earned_micro) * 3_600_000 + num(row.carry)) / (num(row.elapsed_ms) * 10_000)) * 10_000 : null });
@@ -48,7 +48,9 @@ export class CoinsService extends Service{
       const stale=now-num(row.last_heartbeat)>this.config.sessionTtlMs;
       await c.query(`UPDATE watch_sessions SET pending_ms=0,pending_weighted_ms=0,elapsed_ms=elapsed_ms+$2,earned_micro=earned_micro+$3,carry=$4,
         eligible=CASE WHEN $5 THEN false ELSE eligible END,reason=CASE WHEN $5 THEN 'offline' ELSE reason END,
-        active=CASE WHEN $6 THEN false ELSE active END WHERE id=$1`,[row.id,num(row.pending_ms),earned,numerator%3_600_000,stale,now-Math.max(num(row.last_heartbeat),num(row.created_at))>60_000]);
+        active=CASE WHEN $6 THEN false ELSE active END,
+        stopped_at=CASE WHEN $6 THEN GREATEST(last_heartbeat,created_at) ELSE stopped_at END
+        WHERE id=$1`,[row.id,num(row.pending_ms),earned,numerator%3_600_000,stale,now-Math.max(num(row.last_heartbeat),num(row.created_at))>60_000]);
       if(earned){
         await c.query('INSERT INTO coin_accounts(user_id,balance_micro) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET balance_micro=coin_accounts.balance_micro+EXCLUDED.balance_micro',[row.user_id,earned]);
         await c.query("INSERT INTO coin_ledger(id,user_id,type,amount_micro,reference_id,created_at) VALUES($1,$2,'earning',$3,$4,$5)",[randomUUID(),row.user_id,earned,row.id,now]);
@@ -98,9 +100,9 @@ export class CoinsService extends Service{
       const history=(await c.query('SELECT * FROM coin_ledger WHERE user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100',[auth.user_id])).rows;
       const today=Date.parse(new Date(now+3*3_600_000).toISOString().slice(0,10)+'T00:00:00Z')-3*3_600_000;
       const earned=(await c.query("SELECT COALESCE(SUM(amount_micro),0) total,COALESCE(SUM(amount_micro) FILTER(WHERE created_at>=$2),0) today FROM coin_ledger WHERE user_id=$1 AND type='earning'",[auth.user_id,today])).rows[0];
-      const plan=user.plan!=='free'&&num(user.plan_until)>now?PLANS[user.plan]:PLANS.free;
+      const plan=planFor(user,now);
       const bonus=await this.bonusChannel(c,session?.channel_key),channelMultiplier=bonus?num(bonus.multiplier_milli)/1000:1,own=session?.installation_id===auth.installation_id;
-      return {version:2,currency:'WATCH_COIN',testOnly:true,auth:'ready',channelSubscribed:true,profile:{name:user.display_name},plan:plan===PLANS.free?'free':user.plan,planUntil:num(user.plan_until),autoStart:user.auto_start,
+      return {version:2,currency:'WATCH_COIN',testOnly:true,auth:'ready',channelSubscribed:true,profile:{name:user.display_name},plan:plan===PLANS.free?'free':user.plan,planUntil:plan===PLANS.free?0:num(user.plan_until),autoStart:true,
         balanceMicro:num(balance?.balance_micro),todayMicro:num(earned.today),totalEarnedMicro:num(earned.total),
         sessionId:session?.id||null,lastSeq:session?.last_seq||0,armed:!!(own&&session.active),otherInstallation:!!(session?.active&&!own),
         running:!!(own&&session.active&&session.eligible&&session.reason==='playing'&&now-num(session.last_heartbeat)<=this.config.sessionTtlMs),reason:session?.reason||'waiting',

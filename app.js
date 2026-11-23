@@ -1,7 +1,7 @@
-import { liveBlockReason, needsManualStart, viewingStatus } from './toolbar.js';
-import { environment, setEnvironment, remote } from './client.js';
+import { liveBlock, viewingStatus } from './toolbar.js';
+import { environment, remote } from './client.js';
 import { BUILD_ENV } from './runtime-config.js';
-import { initialState, update, settle, isAuto, planInfo, rateMicro, PLANS, SCENARIOS, MICRO, COIN_CATCH_UP_MS, sessionTime, sessionAmount, viewingCounters, remoteCounterState } from './model.js';
+import { initialState, update, settle, planInfo, rateMicro, PLANS, SCENARIOS, MICRO, COIN_CATCH_UP_MS, sessionTime, sessionAmount, viewingCounters, remoteCounterState } from './model.js';
 
 const app = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -9,11 +9,12 @@ const extension = location.protocol === 'chrome-extension:';
 if (!extension) document.documentElement.dataset.preview = 'true';
 const KEY = 'money-drops-coins-demo-v2';
 const productionBuild = BUILD_ENV === 'production';
+const productionBadge = productionBuild ? '<span class="demo-label"><span></span>Prod</span>' : '';
 const backendMode = await environment() !== 'demo';
 let serverConfig = {}, refreshing = false, refreshPending = false;
-let sessionAction = null, accountRevision = 0;
+let resetting = false, accountRevision = 0;
 let state, screen = 'home', writeQueue = Promise.resolve(), notificationTimer;
-let counterTimer, sessionTransfer;
+let counterTimer;
 let channelData = null, channelLoading = false, channelError = '', channelRetryAt = 0, channelFailures = 0;
 const CHANNEL_PREFS_KEY = `money-drops-channels-${BUILD_ENV}-${backendMode ? 'remote' : 'demo'}`;
 let channelQuery = '', channelFilter = 'all', channelSort = 'rate', channelFavorites = new Set(), channelPreferenceWrites = Promise.resolve();
@@ -37,23 +38,27 @@ const paths = {
   history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   arrow: '<path d="M7 17 17 7M7 7h10v10"/>', back: '<path d="m14 5-7 7 7 7M7 12h13"/>',
   chevron: '<path d="m9 5 7 7-7 7"/>', check: '<path d="m5 12 4 4L19 6"/>',
-  play: '<path d="m8 4 12 8-12 8z"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  pause: '<path d="M9 5.5v13m6-13v13" stroke-width="2.5"/>',
+  idle: '<circle cx="12" cy="12" r="7.5"/><path d="M9.2 12h5.6"/>',
   screenPlay: '<rect x="2.5" y="4.5" width="19" height="15" rx="4"/><path d="m10 9 5 3-5 3Z" fill="currentColor" stroke="none"/>',
   spark: '<path d="M12 0c1.8 7.8 4.2 10.2 12 12-7.8 1.8-10.2 4.2-12 12C10.2 16.2 7.8 13.8 0 12 7.8 10.2 10.2 7.8 12 0Z" fill="currentColor" stroke="none"/>',
   bolt: '<path d="m14 2-3 8h8L9 22l2-9H4z"/>',
   coins: '<circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity=".12"/><path d="m12 6 4 6-4 6-4-6Z" fill="currentColor" stroke="none"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
   headphones: '<path d="M3 14v-3a9 9 0 0 1 18 0v3"/><rect x="3" y="12" width="4" height="8" rx="2"/><rect x="17" y="12" width="4" height="8" rx="2"/>',
-  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
-  video: '<rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/>',
+  broadcast: '<circle cx="12" cy="12" r="1.4"/><path d="M8.4 8.4a5.1 5.1 0 0 0 0 7.2m7.2-7.2a5.1 5.1 0 0 1 0 7.2M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
+  browserTab: '<rect x="3" y="4.5" width="18" height="15" rx="2.4"/><path d="M3 9h18M6.5 6.8h.1m2.4 0h.1"/>',
+  monitor: '<rect x="3.5" y="4.5" width="17" height="11" rx="1.6"/><path d="M8.5 19.5h7M12 15.5v4"/>',
+  server: '<rect x="4" y="4.5" width="16" height="6" rx="1.5"/><rect x="4" y="13.5" width="16" height="6" rx="1.5"/><path d="M7.5 7.5h.1m-.1 9h.1m3.1-9h5.8m-5.8 9h5.8"/>',
+  offline: '<path d="m4 4 16 16M3.5 9.5a13 13 0 0 1 3-2m3.3-1.2a13 13 0 0 1 10.7 3.2M6.5 13a8 8 0 0 1 4-1.8m4.5.3a8 8 0 0 1 2.5 1.5M9.5 16a4 4 0 0 1 5 0M12 19h.01"/>',
+  login: '<path d="M11.2 4.5H18a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-6.8M4 12h10m-4-4 4 4-4 4"/>',
   telegram: '<path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/>',
+  store: '<path d="M3.5 7.5h17L22 21.5H2L3.5 7.5Z"/><path d="M8 9.5V6a4 4 0 0 1 8 0v3.5"/>',
   twitch: '<path d="M5 2H2v16h5v4l4-4h6l5-5V2H5Z"/><path d="M9 6v6M16 6v6"/>',
-  lock: '<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/>',
   trend: '<path d="m3 17 7-7 4 4 7-7m-6 0h6v6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   refresh: '<path d="M20 7a9 9 0 1 0 1 9M20 2v6h-6"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
-  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>',
   logout: '<path d="M10 17 15 12 10 7M15 12H3m8-8h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-7"/>',
   star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/>'
@@ -87,16 +92,10 @@ function notify(message) {
   notificationTimer = setTimeout(() => container.classList.remove('visible'), 4000);
 }
 async function dispatch(action) {
-  if (sessionAction) return;
-  if (['start', 'reset', 'stop'].includes(action.type)) clearSessionTransfer();
-  const stoppingId = action.type === 'stop' ? state.sessionId : null;
-  if (backendMode && action.type === 'login') accountRevision++;
-  const changesSession = backendMode && ['start', 'stop', 'autostart', 'reset'].includes(action.type);
-  if (changesSession) {
-    sessionAction = action.type;
-    accountRevision++;
-    render();
-  }
+  if (resetting) return;
+  const logout = backendMode && action.type === 'reset';
+  if (logout || (backendMode && action.type === 'login')) accountRevision++;
+  resetting = logout;
   try {
     if (backendMode) {
       if (action.type === 'login') { await remote('login'); state = { ...state, auth: 'channel' }; }
@@ -105,20 +104,11 @@ async function dispatch(action) {
         if (result.status === 'ready') applyRemote(await remote('state'));
         else { notify('Завершите проверку подписок в боте MoneyDrops.'); return; }
       }
-      else if (action.type === 'reset') { await remote('logout'); state = guestRemote(); }
-      else if (['start','stop','autostart'].includes(action.type)) {
-        const value = action.type === 'autostart' ? { value: action.value }
-          : action.type === 'stop' ? { sessionId: state.sessionId } : {};
-        applyRemote(await remote(action.type, value));
-      }
+      else if (logout) { await remote('logout'); state = guestRemote(); }
     } else state = update(state, action);
-    if (stoppingId && state.sessionId === stoppingId && screen === 'home' && !reducedMotion.matches && !document.hidden) {
-      const saved = state.sessions?.find(row => row.id === stoppingId && !row.active);
-      if (saved && saved.earnedMicro === state.sessionEarnedMicro) sessionTransfer = { id: saved.id, amount: sessionAmount(saved.earnedMicro) };
-    }
   } finally {
-    if (changesSession) {
-      sessionAction = null;
+    if (logout) {
+      resetting = false;
       render();
       if (refreshPending) {
         refreshPending = false;
@@ -128,43 +118,43 @@ async function dispatch(action) {
   }
   clearTimeout(notificationTimer);
   document.querySelector('#notifications').classList.remove('visible');
-  if (!changesSession) render();
+  if (!logout) render();
   await save();
 }
 function go(next) {
-  if (next !== 'home') clearSessionTransfer();
   screen = next;
   render();
   document.querySelector('main')?.scrollTo(0, 0);
   if (next === 'channels') void loadChannels();
   if (next === 'history') void loadHistory();
 }
-function environmentBadge() {
-  return productionBuild ? '<span class="demo-label"><span></span>Prod</span>' : `<button class="demo-label" data-action="environment" title="Переключить окружение" aria-label="Переключить окружение"><span></span>${backendMode ? 'Dev' : 'Демо'}</button>`;
-}
 function viewerProfile() {
   const name = state.profile?.name?.trim() || 'Участник';
   const initials = Array.from(name.split(/\s+/).slice(0, 2), part => Array.from(part)[0]).join('').toLocaleUpperCase('ru-RU');
   return { name, initials, plan: planInfo(state).name };
 }
-function userBadge({ name, initials, plan } = viewerProfile()) {
-  return `<div class="user-badge" role="group" aria-label="${escape(name)}, тариф ${escape(plan)}" title="${escape(name)} · Тариф ${escape(plan)}"><span class="user-avatar" aria-hidden="true">${escape(initials)}</span><span class="user-plan">${escape(plan)}</span></div>`;
+function userAvatar({ name, initials } = viewerProfile()) {
+  return `<button type="button" class="user-avatar" data-screen="settings" aria-label="Открыть настройки" title="${escape(name)}">${escape(initials)}</button>`;
 }
 function header() {
   const home = screen === 'home';
   const title = home ? 'money<span class="brand-light">drops</span>' : ({ channels: 'Бонусные каналы', history: 'История сессий' })[screen] ?? screens[screen];
   const leading = home ? logo : `<button type="button" class="icon-button app-back" data-screen="home" aria-label="На главную">${icon('back')}</button>`;
+  const telegramShortcut = productionBuild
+    ? `<button type="button" class="header-shortcut" data-action="channel" title="Telegram" aria-label="Открыть канал в Telegram">${icon('telegram')}</button>`
+    : `<a class="header-shortcut" href="https://t.me/money_drops_dev_app" target="_blank" rel="noopener noreferrer" title="Telegram" aria-label="Открыть канал в Telegram">${icon('telegram')}</a>`;
   return `<header class="app-header">
     <div class="page-heading${home ? ' brand' : ''}">${leading}<h1>${title}</h1></div>
     <div class="header-actions">
-      ${home ? `<a class="twitch-shortcut" href="https://www.twitch.tv/" target="_blank" rel="noopener noreferrer" title="Открыть главную Twitch" aria-label="Открыть главную Twitch">${icon('twitch')}<span>Twitch</span></a>` : ''}
-      ${environmentBadge()}
-      ${screen === 'settings' ? '' : userBadge()}
+      ${home ? `${telegramShortcut}<button type="button" class="header-shortcut" data-action="telegram" title="Магазин" aria-label="Открыть магазин">${icon('store')}</button>` : ''}
+      ${productionBadge}
+      ${screen === 'settings' ? '' : userAvatar()}
     </div>
   </header>`;
 }
 function nav() {
-  return `<nav class="bottom-nav" aria-label="Основная навигация">${Object.entries(screens).map(([key, title]) => `<button data-screen="${key}" ${screen === key ? 'aria-current="page"' : ''}>${icon(key === 'channels' ? 'twitch' : key)}<span>${title}</span>${screen === key ? '<i></i>' : ''}</button>`).join('')}</nav>`;
+  const tabs = Object.entries(screens).map(([key, title]) => `<button data-screen="${key}" ${screen === key ? 'aria-current="page"' : ''}>${icon(key === 'channels' ? 'twitch' : key)}<span>${title}</span>${screen === key ? '<i></i>' : ''}</button>`);
+  return `<nav class="bottom-nav" aria-label="Основная навигация">${tabs.join('')}</nav>`;
 }
 const eventTime = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const eventDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -309,78 +299,97 @@ function balanceMarkup(value) {
   return `${whole}<span class="balance-fraction">,${fraction}</span>`;
 }
 
-function sessionAutostart() {
-  const available = isAuto(state);
-  const label = available ? 'Автозапуск' : 'Автозапуск доступен по подписке «Авто»';
-  const attributes = available
-    ? `data-action="toggle-auto" role="switch" aria-checked="${!!state.autoStart}"`
-    : 'data-action="autostart-plans" aria-haspopup="dialog"';
-  return `<button type="button" class="session-autostart" ${attributes} aria-label="${label}" title="${label}">
-    <span class="session-autostart-track" aria-hidden="true"><span>${available ? '' : icon('lock')}</span></span>
-  </button>`;
+const statusPresentation = {
+  active: { hint: 'Продолжайте смотреть прямой эфир', symbol: 'check' },
+  disconnected: { title: 'Начисления не запущены', hint: 'Откройте прямой эфир на Twitch', symbol: 'idle' },
+  confirming: { hint: 'Начисления начнутся автоматически', symbol: 'refresh' },
+  'other-device': { title: 'Сессия на другом устройстве', hint: 'Завершите её там, чтобы начать здесь', symbol: 'monitor' },
+  'not-live': { hint: 'Откройте прямой эфир, чтобы продолжить' },
+  'twitch-closed': { hint: 'Откройте Twitch и включите эфир' },
+  recording: { hint: 'Запись не засчитывается. Откройте эфир.' },
+  clip: { hint: 'Клип не засчитывается. Откройте эфир.' },
+  'video-paused': { hint: 'Возобновите воспроизведение' },
+  'tab-inactive': { hint: 'Вернитесь во вкладку с эфиром' },
+  muted: { hint: 'Включите звук в плеере' },
+  seeking: { hint: 'Вернитесь к прямому эфиру' },
+  'server-error': { hint: 'Повторяем подключение', symbol: 'server' },
+  'twitch-login': { hint: 'Вход нужен для начисления баллов', symbol: 'login' },
+  offline: { title: 'Нет соединения', hint: 'Проверьте подключение к интернету', symbol: 'offline' },
+};
+
+function viewingConditions(media, nonLive, connectionLost, missingVideoWarning) {
+  const noData = ['unknown', 'Нет данных'];
+  let video = noData, tab = noData, sound = noData;
+  if (!connectionLost) {
+    if (!media) {
+      video = [missingVideoWarning ? 'warning' : 'unknown', 'Нет видео'];
+    } else {
+      if (nonLive) {
+        const value = { 'not-live': 'Не открыт', recording: 'Запись', clip: 'Клип' }[nonLive.code];
+        video = ['warning', value, statusPresentation[nonLive.code].hint];
+      } else if (media.seeking) {
+        video = ['warning', 'Перемотка', statusPresentation.seeking.hint];
+      } else {
+        video = media.playing ? ['ok', 'Идёт'] : ['warning', 'На паузе', statusPresentation['video-paused'].hint];
+      }
+      tab = media.visible && media.focused ? ['ok', 'Активна'] : ['warning', 'Неактивна', statusPresentation['tab-inactive'].hint];
+      sound = media.audible ? ['ok', 'Включён'] : ['warning', 'Выключен', statusPresentation.muted.hint];
+    }
+  }
+  return [
+    ['broadcast', 'Эфир', ...video],
+    ['browserTab', 'Вкладка', ...tab],
+    ['headphones', 'Звук', ...sound],
+  ];
 }
+
+function viewingStatusCard(status, checks) {
+  const presentation = statusPresentation[status.code];
+  const { kind } = status;
+  const title = presentation.title ?? (kind === 'paused' ? 'Начисления на паузе' : status.title);
+  const signIn = status.code === 'twitch-login';
+  return `<section class="viewing-status status-${kind}${signIn ? ' status-auth-required' : ''}" role="status" aria-live="polite" aria-atomic="true">
+    <div class="status-summary">
+      <span class="status-symbol" aria-hidden="true">${icon(presentation.symbol ?? 'pause')}</span>
+      <div class="status-copy">
+        <h2 class="status-title" id="session-status-title">${escape(title)}</h2>
+        <p class="status-reason">${escape(presentation.hint)}</p>
+      </div>
+      ${signIn ? '<button type="button" class="twitch-login-button" data-action="twitch-login">Войти</button>' : ''}
+    </div>
+    <dl class="conditions" aria-label="Условия просмотра">
+      ${checks.map(([symbol, label, tone, value, hint]) => `<div class="condition condition-${tone}"${hint ? ` title="${escape(hint)}"` : ''}>
+        ${icon(symbol)}<dt class="condition-label">${escape(label)}</dt><dd class="condition-value">${escape(value)}</dd>
+      </div>`).join('')}
+    </dl>
+  </section>`;
+}
+
 function home() {
   const totals = viewingCounters(state);
-  const scenario = SCENARIOS[state.scenario];
   const viewing = backendMode ? state.media : null;
-  const twitchAuthRequired = backendMode && !!viewing && viewing.twitchAuthenticated !== true;
-  const active = state.running && !twitchAuthRequired;
+  const active = state.running && (!viewing || viewing.twitchAuthenticated === true);
+  const nonLive = liveBlock(viewing);
   const channelLabel = viewing?.creator ? `Twitch · ${viewing.creator}` : 'Twitch';
-
-  const nonLiveReason = liveBlockReason(viewing);
-  const sessionStarted = backendMode ? state.armed : active;
-  const playing = backendMode ? !!viewing?.playing : !['paused','offline'].includes(state.scenario);
-  const visible = backendMode ? !!(viewing?.visible && viewing?.focused) : state.scenario !== 'hidden';
-  const audible = backendMode ? !!viewing?.audible : state.scenario !== 'muted';
-  const startRequired = backendMode ? needsManualStart(state, viewing) : !active && !(isAuto(state) && state.autoStart) && !state.serverError && scenario.eligible;
-  let status = { kind: 'idle', title: 'Не запущено', reason: 'Проверьте условия просмотра' };
-  const paused = reason => ({ kind: 'paused', title: 'Пауза', reason });
-  if (state.serverError) status = { kind: 'error', title: 'Нет связи с сервером' };
-  else if (twitchAuthRequired) status = { kind: 'error', title: 'Войдите в Twitch' };
-  else if (state.otherInstallation) status = paused('Сессия на другом устройстве');
-  else if (nonLiveReason) status = paused(nonLiveReason);
-  else if (startRequired) status = { kind: 'ready', title: 'Нажмите «Копить баллы»' };
-  else if (sessionStarted || !backendMode) {
-    if (backendMode && !viewing) status = paused('Откройте Twitch');
-    else if (!backendMode && state.scenario === 'offline') status = { kind: 'error', title: 'Нет соединения' };
-    else if (!playing) status = paused('Видео на паузе');
-    else if (!visible) status = paused('Вкладка неактивна');
-    else if (!audible) status = paused('Выключен звук');
-    else if (viewing?.seeking) status = paused('Перемотка видео');
-    else if (active) status = { kind: 'ok', title: 'Начисления идут' };
-    else if (sessionStarted) status = paused('Подтверждаем просмотр');
-  }
-  if (backendMode) status = viewingStatus(state, viewing);
-  const unknown = !!state.serverError || (backendMode ? !viewing : state.scenario === 'offline');
-  const videoReady = playing && !nonLiveReason && !viewing?.seeking;
-  const videoLabel = nonLiveReason ? 'Не эфир' : viewing?.seeking ? 'Перемотка' : playing ? 'Видео идёт' : 'На паузе';
-  const checks = [
-    ['video', videoReady, unknown ? (backendMode && !viewing && !state.serverError ? 'Нет видео' : 'Нет данных') : videoLabel,
-      unknown ? 'Видео: ожидаем данные о прямом эфире' : nonLiveReason || (viewing?.seeking ? 'Видео: перемотка' : playing ? 'Видео: прямой эфир воспроизводится' : 'Видео: на паузе')],
-    ['eye', visible, unknown ? 'Нет данных' : visible ? 'Активна' : 'Неактивна',
-      unknown ? 'Вкладка: ожидаем данные' : visible ? 'Вкладка: активна' : 'Вкладка: вернитесь к трансляции'],
-    ['headphones', audible, unknown ? 'Нет данных' : audible ? 'Звук есть' : 'Без звука',
-      unknown ? 'Звук: ещё не проверен' : audible ? 'Звук: включён' : 'Звук: включите звук трансляции']
-  ];
-  const conditions = `<div class="conditions" aria-label="Условия просмотра">${checks.map(([symbol, ready, label, description]) => `<span class="condition condition-${unknown ? 'unknown' : ready ? 'ok' : 'warning'}" title="${escape(description)}" aria-label="${escape(description)}">${icon(symbol)}<span class="condition-label">${label}</span></span>`).join('')}</div>`;
-  const blocked = backendMode ? (!!state.otherInstallation || (!sessionStarted && (!!nonLiveReason || twitchAuthRequired))) : !scenario.eligible;
-  const sessionBusy = sessionAction === 'start' || sessionAction === 'stop';
-  const sessionLabel = sessionBusy ? (sessionAction === 'start' ? 'Запускаем…' : 'Останавливаем…') : (sessionStarted ? 'Остановить' : 'Копить баллы');
+  const offline = !backendMode && state.scenario === 'offline';
+  const media = backendMode || offline ? viewing : {
+    twitchAuthenticated: true,
+    live: true,
+    playing: state.scenario !== 'paused',
+    visible: state.scenario !== 'hidden',
+    focused: true,
+    audible: state.scenario !== 'muted',
+    seeking: false,
+  };
+  const status = offline && !state.serverError && !state.otherInstallation
+    ? { kind: 'error', code: 'offline' }
+    : viewingStatus(state, media);
+  const checks = viewingConditions(media, nonLive, offline || !!state.serverError, status.code === 'twitch-closed');
   const multiplier = combinedMultiplier();
   const boosted = multiplier > 1 && rateMicro(state) > baseRate();
 
   return `
-  <section class="viewing-status status-${status.kind}${backendMode && !viewing && status.kind === 'idle' ? ' status-disconnected' : ''}${twitchAuthRequired && !state.serverError ? ' status-auth-required' : ''}" role="status" aria-live="polite" aria-atomic="true">
-    <div class="status-summary">
-      <span class="status-dot" aria-hidden="true"></span>
-      <div class="status-copy">
-        <strong class="status-title" id="session-status-title">${status.title}</strong>
-        ${status.reason ? `<span class="status-reason">${status.reason}</span>` : ''}
-      </div>
-      ${twitchAuthRequired && !state.serverError ? '<button class="twitch-login-button" data-action="twitch-login">Войти</button>' : ''}
-    </div>
-    ${conditions}
-  </section>
+  ${viewingStatusCard(status, checks)}
   <section class="watch-card ${active ? 'is-running' : ''}" aria-label="Баллы активности и сессия">
     <div class="watch-stream">
       <span class="platform-icon">${icon('twitch')}</span>
@@ -405,15 +414,11 @@ function home() {
         </div>
       </dl>
     </div>
-    <div class="session-actions">
-      <button class="primary-button session-button ${sessionStarted ? 'running-button' : ''}${startRequired ? ' needs-start' : ''}" data-action="${sessionStarted ? 'stop' : 'start'}" ${startRequired ? 'aria-describedby="session-status-title"' : ''} ${blocked || sessionAction ? 'disabled' : ''} ${sessionBusy ? 'aria-busy="true"' : ''}>${icon(sessionStarted ? 'stop' : 'play')} ${sessionLabel}</button>
-      ${sessionAutostart()}
-    </div>
   </section>
   <button class="upgrade-card telegram-card" data-action="telegram" aria-label="Потратить баллы — открывайте кейсы и получайте предметы"><span class="upgrade-symbol">${icon('telegram')}</span><span><strong>Потратить баллы</strong><span>Открывайте кейсы и получайте предметы</span></span><span class="telegram-card-arrow" aria-hidden="true">${icon('arrow')}</span></button>`;
 }
 function welcome() {
-  const brandHeader = `<header class="welcome-header"><div class="brand">${logo}<span>money<span class="brand-light">drops</span></span></div>${environmentBadge()}</header>`;
+  const brandHeader = `<header class="welcome-header"><div class="brand">${logo}<span>money<span class="brand-light">drops</span></span></div>${productionBadge}</header>`;
   if (state.auth === 'channel') {
     const steps = backendMode
       ? `<h1>Подтвердите вход</h1>
@@ -605,20 +610,9 @@ function syncMetricScale(sessionValue = document.querySelector('.session-number'
 }
 function settings() {
   const { name, initials, plan } = viewerProfile();
-  const canAutostart = isAuto(state);
   const developerTools = productionBuild ? '' : `<section class="settings-section">
     <h2>Инструменты разработчика</h2>
     <div class="settings-card settings-tools">
-      <label class="settings-row" for="environment">
-        ${icon('layers')}<strong>Окружение</strong>
-        <span class="settings-picker">
-          <select id="environment">
-            <option value="demo" ${!backendMode ? 'selected' : ''}>Демо</option>
-            <option value="development" ${backendMode ? 'selected' : ''}>Dev-стенд</option>
-          </select>
-          ${icon('chevron')}
-        </span>
-      </label>
       ${backendMode ? `<button type="button" class="settings-row" data-action="dev-admin">
         ${icon('terminal')}<strong>Dev-админка</strong>${icon('arrow', 'settings-suffix')}
       </button>` : `<label class="settings-row" for="scenario">
@@ -643,19 +637,6 @@ function settings() {
       ${icon('telegram')}<strong>Открыть бота в Telegram</strong>${icon('arrow', 'settings-suffix')}
     </button>
   </section>
-  <section class="settings-section">
-    <h2>Просмотр</h2>
-    <div class="settings-card settings-row settings-viewing">
-      <span class="settings-chip">${icon('bolt')}</span>
-      <div>
-        <strong>Автозапуск сессий</strong>
-        <span class="settings-detail" id="settings-autostart-description">${canAutostart ? 'При активном просмотре' : 'Доступен в «Авто» и «Бусте»'}</span>
-      </div>
-      <button type="button" class="settings-toggle" role="switch" aria-label="Автозапуск сессий" aria-describedby="settings-autostart-description" aria-checked="${canAutostart && !!state.autoStart}" data-action="toggle-auto" ${canAutostart ? '' : 'disabled'}>
-        <span>${canAutostart ? '' : icon('lock')}</span>
-      </button>
-    </div>
-  </section>
   ${developerTools}
   <button type="button" class="settings-exit" data-action="reset-confirm">${icon('logout')}${backendMode ? 'Выйти из аккаунта' : 'Сбросить демо'}</button>`;
 }
@@ -664,7 +645,6 @@ function render() {
   const focused = ['channels', 'history'].includes(screen) && oldMain?.contains(document.activeElement) ? document.activeElement : null;
   const focusId = focused?.id, selection = ['channel-search', 'history-search'].includes(focusId) ? [focused.selectionStart, focused.selectionEnd] : null;
   if (state.auth !== 'ready') {
-    clearSessionTransfer();
     clearTimeout(historySearchTimer);
     historyRequest++;
     historyPage = undefined;
@@ -673,10 +653,10 @@ function render() {
     const content = ({ home, channels, history: historyScreen, settings })[screen]();
     if (oldMain) {
       oldMain.innerHTML = content;
-      const badge = app.querySelector('.user-badge');
-      if (badge) {
+      const avatar = app.querySelector('.user-avatar');
+      if (avatar) {
         const profile = viewerProfile();
-        if (badge.title !== `${profile.name} · Тариф ${profile.plan}`) badge.outerHTML = userBadge(profile);
+        if (avatar.title !== profile.name) avatar.outerHTML = userAvatar(profile);
       }
     } else {
       app.innerHTML = `${header()}<main class="app-content screen-${screen}${backendMode ? ' remote-screen' : ''}" tabindex="-1">${content}</main>${nav()}`;
@@ -717,55 +697,6 @@ function paintSessionCounter(animate = true) {
     paintCoinDigits(node, value, duration);
     node.nextElementSibling.textContent = `${value} ${pointUnit(value)}`;
   }
-  playSessionTransfer(node, value);
-}
-function clearSessionTransfer() {
-  if (!sessionTransfer) return;
-  const transfer = sessionTransfer;
-  sessionTransfer = undefined;
-  transfer.animation?.cancel();
-  transfer.element?.remove();
-  app.classList.remove('session-transfer-active');
-}
-function playSessionTransfer(counter, value) {
-  const transfer = sessionTransfer;
-  if (!transfer || transfer.animation) return;
-  if (state.sessionId !== transfer.id || sessionAmount(state.sessionEarnedMicro) !== transfer.amount || state.running || state.armed || reducedMotion.matches || document.hidden) {
-    clearSessionTransfer();
-    return;
-  }
-  if (value !== transfer.amount || counter.querySelector('.is-rolling')) return;
-
-  const source = counter.closest('.session-counter');
-  const target = app.querySelector('.bottom-nav [data-screen="history"] .icon');
-  if (!target) { clearSessionTransfer(); return; }
-  const start = source.getBoundingClientRect(), end = target.getBoundingClientRect(), bounds = app.getBoundingClientRect();
-  const dx = end.x + (end.width - start.width) / 2 - start.x;
-  const dy = end.y + (end.height - start.height) / 2 - start.y;
-  const fontSize = getComputedStyle(source).fontSize;
-  const element = document.createElement('span');
-  element.className = 'session-flight coin-amount';
-  element.setAttribute('aria-hidden', 'true');
-  element.innerHTML = `<span>+${transfer.amount}</span>${icon('coins')}`;
-  Object.assign(element.style, { left: `${start.x - bounds.x}px`, top: `${start.y - bounds.y}px`, width: `${start.width}px`, height: `${start.height}px`, fontSize });
-  app.append(element);
-  app.classList.add('session-transfer-active');
-  transfer.element = element;
-  transfer.animation = element.animate([
-    { transform: 'translate(0, 0) scale(1)', opacity: 1 },
-    { transform: `translate(${dx * .22}px, ${dy * .12 - 16}px) scale(1.02)`, opacity: 1, offset: .24 },
-    { transform: `translate(${dx * .67}px, ${dy * .58 - 12}px) scale(.68)`, opacity: 1, offset: .62 },
-    { transform: `translate(${dx}px, ${dy}px) scale(.14)`, opacity: 0 },
-  ], { duration: 690, easing: 'cubic-bezier(.32,.07,.35,1)', fill: 'both' });
-  transfer.animation.onfinish = () => {
-    clearSessionTransfer();
-    if (!target.isConnected) return;
-    target.animate([
-      { transform: 'scale(1)', color: '#ace4c9' },
-      { transform: 'scale(1.24)', color: '#ace4c9', offset: .38 },
-      { transform: 'scale(1)', color: getComputedStyle(target).color },
-    ], { duration: 290, easing: 'ease-out' });
-  };
 }
 function coinRollDuration() {
   const cent = MICRO / 100;
@@ -836,8 +767,7 @@ function scheduleCounterTick() {
   clearTimeout(counterTimer);
   const from = state?.displayCoins;
   const finishing = state?.reason === 'stopped' && from && Date.now() < from.at + from.duration;
-  const waitingToTransfer = sessionTransfer && !sessionTransfer.animation;
-  if ((!state?.running && !finishing && !waitingToTransfer) || screen !== 'home' || document.visibilityState === 'hidden') return;
+  if ((!state?.running && !finishing) || screen !== 'home' || document.visibilityState === 'hidden') return;
   counterTimer = setTimeout(() => {
     paintSessionCounter(!reducedMotion.matches);
     scheduleCounterTick();
@@ -845,14 +775,13 @@ function scheduleCounterTick() {
 }
 function resetCounterTicker() {
   clearTimeout(counterTimer);
-  if (reducedMotion.matches || document.hidden) clearSessionTransfer();
   finishCounterAnimations();
   paintSessionCounter(false);
   scheduleCounterTick();
 }
 reducedMotion.addEventListener('change', resetCounterTicker);
 document.addEventListener('visibilitychange', resetCounterTicker);
-addEventListener('pagehide', () => { clearTimeout(counterTimer); clearSessionTransfer(); });
+addEventListener('pagehide', () => clearTimeout(counterTimer));
 function showModal({ title, description, symbol = 'info', tone = 'standard', content = '', actions = [{ label: 'Понятно', action: 'close' }] }) {
   const buttons = actions.map(({ label, action, style = 'primary', glyph, autofocus }) => `<button type="button" class="modal-button ${style}" data-modal="${action}"${autofocus ? ' autofocus' : ''}>${glyph ? icon(glyph) : ''}${label}</button>`).join('');
   modal.dataset.tone = tone;
@@ -899,7 +828,7 @@ app.addEventListener('click', async event => {
         <div><dt>Сейчас</dt><dd>${rateMoney(currentRate, 0)} <small>баллов/ч</small></dd></div>
         <div class="modal-rate-total"><dt>С Бустом</dt><dd>${rateMoney(boostRate, 0)} <small>баллов/ч</small></dd></div>
       </dl>` : '';
-      showPlanModal('boost', 'С Бустом — баллы ×2', 'Автозапуск входит в подписку. Бонус канала сохраняется.', comparison);
+      showPlanModal('boost', 'С Бустом — баллы ×2', 'Буст удваивает ставку и умножается на бонус канала.', comparison);
       break;
     }
     case 'channel-filter':
@@ -923,7 +852,6 @@ app.addEventListener('click', async event => {
       });
       break;
     case 'dev-admin': await remote('admin'); break;
-    case 'environment': await setEnvironment(backendMode ? 'demo' : 'development'); break;
     case 'reload-channels': await loadChannels(); break;
     case 'reload-history': await loadHistory(); break;
     case 'history-more': await loadHistory(true); break;
@@ -931,14 +859,10 @@ app.addEventListener('click', async event => {
       historyQuery = '';
       void loadHistory();
       document.getElementById('history-search')?.focus(); break;
-    case 'login': case 'join': case 'start': case 'stop': await dispatch({ type: action }); break;
+    case 'login': case 'join': await dispatch({ type: action }); break;
     case 'verify': if (!backendMode && !state.channelSubscribed) notify('Сначала нажмите «Подписаться на канал».'); else await dispatch({ type: 'verify' }); break;
     case 'reset-login': await dispatch({ type: 'reset' }); break;
-    case 'autostart-plans':
-      showPlanModal('auto', 'Автозапуск', 'Начисления запускаются автоматически, когда вы смотрите прямой эфир Twitch и выполнены условия просмотра.');
-      break;
-    case 'toggle-auto': await dispatch({ type: 'autostart', value: !state.autoStart }); break;
-    case 'telegram': await remote('telegram'); break;
+    case 'channel': case 'telegram': await remote(action); break;
     case 'twitch-login': await remote('twitch-login'); break;
     case 'reset-confirm':
       showModal({
@@ -985,7 +909,6 @@ app.addEventListener('change', async event => {
     channelSort = event.target.value === 'name' ? 'name' : 'rate';
     document.querySelector('.screen-channels').scrollTop = 0; renderChannelList(); return;
   }
-  if (event.target.id === 'environment') { await setEnvironment(event.target.value); return; }
   if (event.target.id === 'scenario') await dispatch({ type: 'scenario', value: event.target.value });
 });
 modal.addEventListener('click', async event => {
@@ -1032,7 +955,7 @@ function applyRemote(next) {
   state = remoteCounterState(next, state);
 }
 async function refreshRemote() {
-  if (refreshing || sessionAction) { refreshPending = true; return; }
+  if (refreshing || resetting) { refreshPending = true; return; }
   refreshing = true;
   const revision = accountRevision;
   try {
@@ -1044,9 +967,9 @@ async function refreshRemote() {
     }
     const next = await remote('state');
     if (revision !== accountRevision) return;
-    const mediaChanged = ['twitchAuthenticated','live','playing','visible','focused','audible','seeking','creator','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
+    const mediaChanged = ['twitchAuthenticated','live','playing','visible','focused','audible','seeking','creator','contentKey','pageUrl','platform'].some(key => state.media?.[key] !== next.media?.[key]);
     const eventsChanged = JSON.stringify((state.sessions ?? []).map(row => [row.id, row.active])) !== JSON.stringify((next.sessions ?? []).map(row => [row.id, row.active]));
-    const important = state.profile?.name !== next.profile?.name || eventsChanged || state.rewardMultiplier !== next.rewardMultiplier || state.channelMultiplier !== next.channelMultiplier || state.bonusChannel?.channel !== next.bonusChannel?.channel || mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario || state.autoStart !== next.autoStart;
+    const important = state.profile?.name !== next.profile?.name || eventsChanged || state.rewardMultiplier !== next.rewardMultiplier || state.channelMultiplier !== next.channelMultiplier || state.bonusChannel?.channel !== next.bonusChannel?.channel || mediaChanged || !!state.serverError !== !!next.serverError || state.reason !== next.reason || state.armed !== next.armed || state.otherInstallation !== next.otherInstallation || state.auth !== next.auth || state.running !== next.running || state.plan !== next.plan || state.scenario !== next.scenario;
     const hadActive = state.sessions?.find(row => row.active)?.id;
     const hasActive = next.sessions?.find(row => row.active)?.id;
     applyRemote(next);

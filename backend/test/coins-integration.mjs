@@ -72,6 +72,50 @@ test('coins + weekly cases: isolated ledgers, scopes, atomic stock, exchange, ro
    assert.equal((await tick({})).eligible,true);assert.ok((await service.snapshot(viewer.ext)).balanceMicro>balance);
    await service.stop(viewer.ext);
   });
+  await t.test('short pauses keep a session and long pauses close it after its last valid sample',async()=>{
+   const account=await user();
+   const opened=await Promise.all([service.start(account.ext),service.start(account.ext)]);
+   const {id}=opened[0];
+   assert.equal(opened[1].id,id);
+   let n=0;
+   const tick=async(audible,advance=5000)=>{
+    now+=advance;
+    return service.heartbeat(account.ext,{id,seq:++n,sample:{
+     platform:'Twitch',contentKey:'/fixture_stream',position:n*5,twitchAuthenticated:true,live:true,playing:true,
+     visible:true,focused:true,audible,seeking:false,
+    }});
+   };
+   await tick(true);
+   await tick(true);
+   const lastValidAt=now;
+   const active=await service.snapshot(account.ext);
+   assert.equal(active.balanceMicro,138888);
+   await tick(false);
+   const paused=await service.snapshot(account.ext);
+   assert.equal(paused.armed,true);
+   assert.equal(paused.running,false);
+   await tick(false,55_001);
+   const expired=await service.snapshot(account.ext);
+   assert.equal(expired.armed,false);
+   assert.equal(expired.balanceMicro,active.balanceMicro);
+   assert.equal(expired.sessions[0].endedAt,lastValidAt);
+   assert.notEqual((await service.start(account.ext)).id,id);
+   await assert.rejects(service.grantPlan(account.ext.user_id,'auto'),/Некорректный тариф/);
+  });
+  await t.test('migration converts legacy Auto accounts to Free and preserves their coins',async()=>{
+   const account=await user(),boosted=await user();
+   await grant(account);
+   await service.grantPlan(boosted.ext.user_id,'boost');
+   await db.query("ALTER TABLE users DROP CONSTRAINT users_plan_check, ADD CONSTRAINT users_plan_check CHECK (plan IN ('free','auto','boost'))");
+   await db.query("UPDATE users SET plan='auto',plan_until=$2,auto_start=false WHERE id=$1",[account.ext.user_id,now+86_400_000]);
+   await db.init('test');
+   const migrated=await service.snapshot(account.ext);
+   assert.equal(migrated.plan,'free');
+   assert.equal(migrated.autoStart,true);
+   assert.equal(migrated.planUntil,0);
+   assert.equal(migrated.balanceMicro,1000*COIN);
+   assert.equal((await service.snapshot(boosted.ext)).plan,'boost');
+  });
   await t.test('recent viewing activity records confirmed starts and explicit stops once',async()=>{
    const distinct=await user();
    assert.deepEqual((await service.snapshot(distinct.ext)).sessionEvents,[]);

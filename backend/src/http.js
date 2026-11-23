@@ -111,7 +111,12 @@ export function createApi(service, telegram) {
       if(path==='/v1/sessions/start'&&req.method==='POST')return respond(200,await service.start(auth));
       if(path==='/v1/sessions/stop'&&req.method==='POST'){await service.stop(auth,(await jsonBody(req)).id);return respond(200,{ok:true});}
       if(path==='/v1/sessions/heartbeat'&&req.method==='POST')return respond(200,await service.heartbeat(auth,await jsonBody(req)));
-      if(path==='/v1/settings'&&req.method==='PATCH'){const b=await jsonBody(req);await service.setAuto(auth,b.autoStart);return respond(200,{ok:true});}
+      // Older extensions may still send a preference. Viewing starts automatically for every plan.
+      if(path==='/v1/settings'&&req.method==='PATCH'){
+        const {autoStart}=await jsonBody(req);
+        if(typeof autoStart!=='boolean')fail(400,'Некорректная настройка.');
+        return respond(200,{ok:true,autoStart:true});
+      }
       if(path==='/v1/withdrawals'&&req.method==='POST'){const b=await jsonBody(req);return respond(201,await service.withdraw(auth,b.wallet,b.requestKey));}
       fail(404,'Маршрут не найден.');
     }catch(error){if(!res.headersSent){if(!error.status)console.error('API request failed:',error.code||error.name);respond(error.status||500,{error:error.status?error.message:'Ошибка сервера. Повторите запрос позже.',code:error.publicCode});}else res.end();}

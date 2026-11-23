@@ -1,5 +1,5 @@
 export const MICRO=1_000_000, RATE_MICRO=100*MICRO;
-export const PLANS={free:{name:'Free',price:0,multiplier:1,automatic:false},auto:{name:'Авто',price:99,multiplier:1,automatic:true},boost:{name:'Буст',price:299,multiplier:2,automatic:true}};
+export const PLANS={free:{name:'Free',price:0,multiplier:1},boost:{name:'Буст',price:299,multiplier:2}};
 export const SCENARIOS={
  twitch:{platform:'Twitch',title:'Трансляция идёт',reason:'Все условия выполнены',eligible:true},
  paused:{platform:'Twitch',title:'Видео на паузе',reason:'Продолжите просмотр',eligible:false},
@@ -8,27 +8,59 @@ export const SCENARIOS={
  offline:{platform:'Twitch',title:'Нет соединения',reason:'Проверьте соединение',eligible:false}
 };
 export function initialState(now=Date.now()){
- return {version:2,currency:'WATCH_COIN',auth:'guest',channelSubscribed:false,plan:'free',planUntil:0,autoStart:true,scenario:'twitch',requested:false,running:false,
- balanceMicro:0,todayMicro:0,elapsedMs:0,sessionEarnedMicro:0,settledAt:now,carry:0,history:[],sessions:[],sessionEvents:[],sessionId:null};
+ return {version:2,currency:'WATCH_COIN',auth:'guest',channelSubscribed:false,plan:'free',planUntil:0,scenario:'twitch',running:false,
+ balanceMicro:0,todayMicro:0,elapsedMs:0,sessionEarnedMicro:0,settledAt:now,carry:0,history:[],sessions:[],sessionId:null};
 }
-export function planInfo(state,now=Date.now()){return state.plan!=='free'&&state.planUntil>now?PLANS[state.plan]||PLANS.free:PLANS.free;}
-export function isAuto(state,now=Date.now()){return planInfo(state,now).automatic;}
+export function planInfo(state,now=Date.now()){return state.plan==='boost'&&state.planUntil>now?PLANS.boost:PLANS.free;}
 export function rateMicro(state,now=Date.now()){return state.remote?state.serverRateMicro||0:RATE_MICRO*planInfo(state,now).multiplier;}
-export function settle(state,now=Date.now()){
- const next=structuredClone(state),end=state.plan!=='free'?Math.min(now,state.planUntil):now;
- if(state.running&&end>state.settledAt){const elapsed=end-state.settledAt,numerator=state.carry+elapsed*rateMicro(state,state.settledAt),earned=Math.floor(numerator/3_600_000);next.carry=numerator%3_600_000;next.balanceMicro+=earned;next.todayMicro+=earned;next.sessionEarnedMicro+=earned;next.elapsedMs+=elapsed;}
- next.settledAt=now;
- if(next.plan!=='free'&&next.planUntil<=now){next.plan='free';next.requested=false;}
- next.running=next.auth==='ready'&&SCENARIOS[next.scenario].eligible&&(next.requested||(isAuto(next,now)&&next.autoStart));
- if(next.running&&!next.sessionId){next.sessionId=`session-${now}`;next.sessionStartedAt=now;}
- next.frozenTotals = freezeAccountTotals(next, state.frozenTotals);
- if(next.sessionId){
-   const records=next.sessions||[],previous=records.find(row=>row.id===next.sessionId);
-   const active=!!(next.requested||next.running);
-   const record={id:next.sessionId,startedAt:previous?.startedAt??next.sessionStartedAt??now,endedAt:active?null:previous?.endedAt??now,active,elapsedMs:next.elapsedMs,earnedMicro:next.sessionEarnedMicro,rateMicro:next.elapsedMs>0?Math.round((next.sessionEarnedMicro*3_600_000+next.carry)/(next.elapsedMs*10_000))*10_000:null,channel:''};
-   next.sessions=[record,...records.filter(row=>row.id!==record.id)];
- }
- return next;
+function demoAccrualNumerator(state, elapsedMs) {
+  const boostedMs = state.plan === 'boost' ? Math.max(0, Math.min(elapsedMs, state.planUntil - state.settledAt)) : 0;
+  return state.carry + RATE_MICRO * (elapsedMs + boostedMs * (PLANS.boost.multiplier - 1));
+}
+
+export function settle(state, now = Date.now()) {
+  const next = structuredClone(state);
+  if (state.running && now > state.settledAt) {
+    const elapsed = now - state.settledAt;
+    const numerator = demoAccrualNumerator(state, elapsed);
+    const earned = Math.floor(numerator / 3_600_000);
+    next.carry = numerator % 3_600_000;
+    next.balanceMicro += earned;
+    next.todayMicro += earned;
+    next.sessionEarnedMicro += earned;
+    next.elapsedMs += elapsed;
+  }
+  next.settledAt = now;
+  if (planInfo(next, now) === PLANS.free) {
+    next.plan = 'free';
+    next.planUntil = 0;
+  }
+  next.running = next.auth === 'ready' && SCENARIOS[next.scenario].eligible;
+  const records = next.sessions ?? [];
+  if (next.running && (!state.running || !next.sessionId)) {
+    next.sessionId = `session-${now}-${records.length}`;
+    next.sessionStartedAt = now;
+    if (!state.running) {
+      next.elapsedMs = 0;
+      next.sessionEarnedMicro = 0;
+    }
+  }
+  next.frozenTotals = freezeAccountTotals(next, state.frozenTotals);
+  if (next.sessionId) {
+    const previous = records.find(row => row.id === next.sessionId);
+    const record = {
+      id: next.sessionId,
+      startedAt: previous?.startedAt ?? next.sessionStartedAt ?? now,
+      endedAt: next.running ? null : previous?.endedAt ?? now,
+      active: next.running,
+      elapsedMs: next.elapsedMs,
+      earnedMicro: next.sessionEarnedMicro,
+      rateMicro: next.elapsedMs > 0 ? Math.round((next.sessionEarnedMicro * 3_600_000 + next.carry) / (next.elapsedMs * 10_000)) * 10_000 : null,
+      channel: '',
+    };
+    next.sessions = [record, ...records.filter(row => row.id !== record.id)];
+  }
+  return next;
 }
 export function update(state,action,now=Date.now()){
  const next=settle(state,now);
@@ -36,23 +68,7 @@ export function update(state,action,now=Date.now()){
  case 'login':next.auth='channel';break;
  case 'join':next.channelSubscribed=true;break;
  case 'verify':if(next.channelSubscribed)next.auth='ready';break;
- case 'start':
-   if(!next.running){
-     next.sessionId=`session-${now}`;
-     next.sessionStartedAt=now;
-     next.elapsedMs=0;
-     next.sessionEarnedMicro=0;
-     next.sessionEvents=[{kind:'started',at:now},...(next.sessionEvents||[])].slice(0,2);
-   }
-   next.requested=true;
-   break;
- case 'stop':
-   if(next.running)next.sessionEvents=[{kind:'stopped',at:now},...(next.sessionEvents||[])].slice(0,2);
-   next.requested=false;
-   if(isAuto(next,now))next.autoStart=false;
-   break;
- case 'scenario':if(SCENARIOS[action.value]){next.scenario=action.value;if(!SCENARIOS[action.value].eligible)next.requested=false;}break;
- case 'autostart':next.autoStart=action.value;if(!action.value)next.requested=false;break;
+ case 'scenario':if(Object.hasOwn(SCENARIOS,action.value))next.scenario=action.value;break;
  case 'reset':return initialState(now);
  default:break;
  }
@@ -127,15 +143,14 @@ export function sessionMicro(state, now = state.settledAt) {
     const progress = Math.min(1, Math.max(0, (now - from.at) / (from.duration ?? COIN_CATCH_UP_MS)));
     return progress === 1 ? target : Math.floor(Math.min(target, from.session + (target - from.session) * progress));
   }
-  const end = state.plan !== 'free' ? Math.min(now, state.planUntil) : now;
-  const pendingMs = state.running ? Math.max(0, end - state.settledAt) : 0;
-  return sessionEarned(state) + Math.floor((state.carry + pendingMs * rateMicro(state, state.settledAt)) / 3_600_000);
+  const pendingMs = state.running ? Math.max(0, now - state.settledAt) : 0;
+  return sessionEarned(state) + Math.floor(demoAccrualNumerator(state, pendingMs) / 3_600_000);
 }
 
 function displayElapsed(state, now) {
   const confirmed = state.elapsedMs ?? 0;
   if (!state.running) return confirmed;
-  if (!state.remote) return confirmed + Math.max(0, Math.min(now, state.plan === 'free' ? now : state.planUntil) - state.settledAt);
+  if (!state.remote) return confirmed + Math.max(0, now - state.settledAt);
   const clock = state.displayClock;
   if (!clock) return confirmed;
   return Math.min(clock.ms + Math.max(0, now - clock.at) * clock.speed, Math.max(clock.ms, confirmed + CLOCK_LEAD_MS));

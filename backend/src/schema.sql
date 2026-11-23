@@ -1,11 +1,12 @@
 CREATE TABLE IF NOT EXISTS users (
   id uuid PRIMARY KEY, telegram_id bigint UNIQUE NOT NULL, display_name text NOT NULL,
-  plan text NOT NULL DEFAULT 'free' CHECK (plan IN ('free','auto','boost')),
+  plan text NOT NULL DEFAULT 'free' CHECK (plan IN ('free','boost')),
   plan_until bigint NOT NULL DEFAULT 0, auto_start boolean NOT NULL DEFAULT true,
   balance_micro bigint NOT NULL DEFAULT 0 CHECK (balance_micro >= 0),
   reserved_micro bigint NOT NULL DEFAULT 0 CHECK (reserved_micro >= 0),
   created_at bigint NOT NULL
 );
+UPDATE users SET plan='free', plan_until=0 WHERE plan='auto';
 CREATE TABLE IF NOT EXISTS auth_sessions (
   token_hash text PRIMARY KEY, user_id uuid REFERENCES users(id) ON DELETE CASCADE,
   installation_id uuid NOT NULL, expires_at bigint NOT NULL

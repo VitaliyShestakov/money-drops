@@ -16,7 +16,7 @@ async function refresh(){
   const row=node('article'),info=node('div',user.display_name);
   row.dataset.userId=user.id;
   info.append(node('small',user.id),node('small',`Баланс баллов — ${coins(user.balance_micro)}`),node('small',`Лимит кейсов на неделю: ${user.quota_opening_id?'1 / 1':'0 / 1'}`));row.append(info);
-  const select=node('select');select.setAttribute('aria-label','Тариф '+user.display_name);for(const [value,label]of [['free','Free'],['auto','Авто · 99 ₽'],['boost','Буст · 299 ₽']]){const option=node('option',label);option.value=value;option.selected=user.plan===value;select.append(option);}row.append(select,action('Выдать на 30 дней',async()=>{await api('plan',{userId:user.id,plan:select.value});await refresh();}));
+  const select=node('select');select.setAttribute('aria-label','Тариф '+user.display_name);for(const [value,label]of [['free','Free'],['boost','Буст · 299 ₽']]){const option=node('option',label);option.value=value;option.selected=user.plan===value;select.append(option);}row.append(select,action('Выдать на 30 дней',async()=>{await api('plan',{userId:user.id,plan:select.value});await refresh();}));
   if(user.quota_opening_id){
    const reset=action('Сбросить лимит кейсов',async()=>{
     if(!window.confirm(`Сбросить недельный лимит кейсов для ${user.display_name} (${user.id})?`))return;

@@ -196,7 +196,7 @@ try{
   let guestPopup;
   await until(async()=>{const targets=await control.send('Target.getTargets',{filter:[{}]});guestPopup=targets.targetInfos.find(t=>t.type==='page'&&t.url===`chrome-extension://${installed.id}/popup.html`);return !!guestPopup;},'guest popup opens');
   popup=await connect(guestPopup.targetId);
-  await until(()=>popup.evaluate('document.querySelector(".status-auth-required .status-title")?.textContent === "Войдите в Twitch"'),'Twitch login status');
+  await until(()=>popup.evaluate('document.querySelector(".status-auth-required .status-title")?.textContent === "Вход в Twitch"'),'Twitch login status');
   check(await popup.evaluate('!!document.querySelector("[data-action=twitch-login]")'),'Guest viewer has a clear Twitch sign-in action');
   await popup.screenshot(join(root,'.qa',reportPrefix+'-twitch-login-required.png'));report.screenshots.push(reportPrefix+'-twitch-login-required.png');
   await popup.close();popup=null;await page.send('Page.bringToFront');
@@ -211,7 +211,18 @@ try{
   const twitchCookie='fixture-'+randomUUID();
   const originalHeartbeat=service.heartbeat.bind(service);let wireSample;
   service.heartbeat=async(auth,input)=>{wireSample=input.sample;return originalHeartbeat(auth,input);};
+  await worker.send('Runtime.evaluate',{expression:`(() => {
+    const original=fetch;
+    globalThis.originalFetch=original;
+    globalThis.fetch=async(url,...options)=>{
+      if(String(url).endsWith('/v1/me'))await new Promise(resolve=>setTimeout(resolve,5200));
+      return original(url,...options);
+    };
+  })()`});
   await page.send('Network.setCookie',{name:'auth-token',value:twitchCookie,url,domain:'.twitch.tv',path:'/',secure:true});
+  await until(async()=>wireSample?.twitchAuthenticated===true&&(await snapshot()).armed,'automatic start after slow account reads with the popup closed',23000);
+  await worker.send('Runtime.evaluate',{expression:'globalThis.fetch=originalFetch;delete globalThis.originalFetch;'});
+  check(true,'The background worker confirms the same player again when account reads outlast the original playback sample');
   await until(async()=> (await snapshot()).sessionEarnedMicro>0 && (await snapshot()).running,'real content-script playback heartbeats earn server coins');
   check(true,'Free viewing starts automatically from the content script and earns server coins with the popup closed');
   check(wireSample.twitchAuthenticated===true && !JSON.stringify(wireSample).includes(twitchCookie),'Only the authenticated boolean reaches the backend; the Twitch cookie is never forwarded');

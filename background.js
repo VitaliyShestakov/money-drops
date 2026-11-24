@@ -5,7 +5,9 @@ const API=API_URL;
 const AUTH=BUILD_ENV==='production'?'money-drops-production-auth':'money-drops-dev-auth',INSTALL=BUILD_ENV==='production'?'money-drops-production-installation-id':'money-drops-installation-id',CHALLENGE=BUILD_ENV==='production'?'money-drops-production-login-challenge':'money-drops-login-challenge',ENV='money-drops-environment';
 const REAUTH=AUTH+'-subscription-notice',SUBSCRIPTION_ERROR='telegram_subscription_required';
 let chain=Promise.resolve(),playbackTimer,followupTimer,mediaRevision=0,twitchAuthRevision=0;
-let lastHeartbeatAt=0;
+let lastHeartbeat;
+const PLAYBACK_SAMPLE_MAX_AGE_MS=5000;
+const REPEATED_POSITION_GRACE_MS=1000;
 const popupFocus=new Map();
 let toolbarState,toolbarOffline=false,proofAt=0,proofTabId,proofTimer;
 let frozenTotals;
@@ -47,8 +49,9 @@ function queuePlayback(){
   const revision=mediaRevision;
   const sync=async()=>{
     if(revision!==mediaRevision)return;
+    const receivedAt=Date.now();
     const sample=await activeSample();
-    await sendHeartbeat(sample||{tabId:proofTabId,platform:'Twitch',contentKey:'',position:0,playing:true,visible:false,focused:false,audible:false,seeking:false},{forcePause:!sample,revision});
+    await sendHeartbeat(sample||{tabId:proofTabId,platform:'Twitch',contentKey:'',position:0,playing:true,visible:false,focused:false,audible:false,seeking:false},{receivedAt,forcePause:!sample,revision});
   };
   playbackTimer=setTimeout(()=>{
     chain=chain.catch(()=>{}).then(sync).catch(()=>{});
@@ -69,7 +72,7 @@ if(chrome.action){
   chrome.windows.onFocusChanged.addListener(playbackContextChanged);
   chrome.storage.onChanged.addListener((changes,area)=>{
     if(area!=='local'||(!changes[ENV]&&!changes[AUTH]))return;
-    proofAt=0;lastHeartbeatAt=0;clearTimeout(proofTimer);toolbarState=undefined;toolbarOffline=false;frozenTotals=undefined;
+    proofAt=0;lastHeartbeat=undefined;clearTimeout(proofTimer);toolbarState=undefined;toolbarOffline=false;frozenTotals=undefined;
     playbackContextChanged();
   });
   chrome.cookies?.onChanged.addListener(({cookie})=>{
@@ -168,31 +171,51 @@ function canAccrue(sample){
     && sample.audible===true && sample.seeking===false && Number.isFinite(sample.position) && sample.position>=0;
 }
 async function sendHeartbeat(sample,{receivedAt=Date.now(),forcePause=false,revision=mediaRevision,state,notify=true}={}){
-  const authRevision=sample.twitchAuthRevision;
-  if(revision!==mediaRevision||Date.now()-receivedAt>5000)return;
+  const isFresh=()=>revision===mediaRevision&&Date.now()-receivedAt<=PLAYBACK_SAMPLE_MAX_AGE_MS;
+  // Account and session requests may outlast the sample. Read the same player again before sending proof.
+  const refreshSample=async()=>{
+    if(isFresh())return true;
+    if(forcePause||revision!==mediaRevision)return false;
+    const sampledAt=Date.now();
+    const current=await activeSample();
+    if(!current||current.tabId!==sample.tabId||current.contentKey!==sample.contentKey)return false;
+    sample=current;
+    receivedAt=sampledAt;
+    return isFresh();
+  };
+  if(!isFresh())return;
   if(BUILD_ENV!=='production'&&(await chrome.storage.local.get(ENV))[ENV]==='demo')return;
   if(!(await chrome.storage.local.get(AUTH))[AUTH])return;
   if(!forcePause&&(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id!==sample.tabId)return;
-  if(authRevision!==twitchAuthRevision)sample={...sample,twitchAuthenticated:false};
   state??=await request('/v1/me');
-  if(revision!==mediaRevision||Date.now()-receivedAt>5000)return;
+  if(!await refreshSample())return;
   if(!forcePause&&(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id!==sample.tabId)return;
   if(!state.armed&&!state.otherInstallation&&!forcePause&&canAccrue(sample)){
     await request('/v1/sessions/start',{});
     state=await request('/v1/me');
+    if(!await refreshSample())return;
   }
   if(!state.armed){if(notify)notifyPopup();return;}
+  const previous=lastHeartbeat;
+  if(previous&&previous.sessionId===state.sessionId&&previous.tabId===sample.tabId){
+    // Content-script messages can queue while a popup command samples the same tab.
+    if(receivedAt<previous.receivedAt)return;
+    const samePlayback=previous.playable&&canAccrue(sample)&&previous.contentKey===sample.contentKey;
+    // A pair of closely spaced reads can observe the same video frame.
+    if(samePlayback&&sample.position<=previous.position&&receivedAt-previous.receivedAt<REPEATED_POSITION_GRACE_MS)return;
+  }
   const key='md-seq-'+state.sessionId;
   const seq=Math.max((await chrome.storage.session.get(key))[key]||0,state.lastSeq||0)+1;
   await chrome.storage.session.set({[key]:seq});
-  if(revision!==mediaRevision||Date.now()-receivedAt>5000)return;
+  if(!isFresh())return;
   // Viewing labels stay in the extension; accounting needs only playback proof.
-  const {platform,contentKey,twitchAuthenticated,live,playing,visible,focused,audible,seeking,position}=sample;
+  const {platform,contentKey,twitchAuthenticated,twitchAuthRevision:authRevision,live,playing,visible,focused,audible,seeking,position}=sample;
   const accepted=await request('/v1/sessions/heartbeat',{id:state.sessionId,seq,sample:{platform,contentKey,twitchAuthenticated:twitchAuthenticated===true&&authRevision===twitchAuthRevision,live,playing,visible,focused,audible,seeking,position}});
-  lastHeartbeatAt=Date.now();
+  if(!accepted.accepted)return;
+  lastHeartbeat={at:Date.now(),receivedAt,sessionId:state.sessionId,tabId:sample.tabId,contentKey,position,playable:canAccrue(sample)};
   toolbarProof(state,sample,accepted);
   if(notify)notifyPopup();
-  return true;
+  return accepted;
 }
 async function command(message){
   switch(message.action){
@@ -200,13 +223,14 @@ async function command(message){
     case 'channels':return request('/v1/channels');
     case 'session-history':return request('/v1/sessions/history?'+new URLSearchParams(message.query));
     case 'state': {
-      const revision = mediaRevision;
       let state = await request('/v1/me');
+      const revision = mediaRevision;
+      const receivedAt = Date.now();
       const media = await activeSample();
       // Reading the player can succeed even when its periodic messages have stopped.
-      if (!state.otherInstallation && canAccrue(media) && Date.now()-lastHeartbeatAt >= (state.running ? 5000 : 1000)) {
-        const submitted = await sendHeartbeat(media, {state, revision, notify:false});
-        if (submitted && !state.running) state = await request('/v1/me');
+      if (!state.otherInstallation && canAccrue(media) && receivedAt-(lastHeartbeat?.at??0) >= (state.running ? 5000 : 1000)) {
+        const accepted = await sendHeartbeat(media, {state, receivedAt, revision, notify:false});
+        if (accepted && (!state.running || !accepted.eligible)) state = await request('/v1/me');
       }
       const running = state.running && media?.live === true && media.twitchAuthenticated === true;
       if (!running) frozenTotals = undefined;
@@ -248,7 +272,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(sender.id!==chrome.runtime.id)return false;
   if(message.type==='MD_SAMPLE'&&sender.tab&&/^https:\/\/(?:www\.)?twitch\.tv\//.test(sender.url||'')){
     const receivedAt=Date.now(),revision=mediaRevision;
-    chain=chain.catch(()=>{}).then(async()=>{if(revision===mediaRevision&&Date.now()-receivedAt<=5000)await sendHeartbeat(await enrich(message.sample,sender.tab),{receivedAt,revision});}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
+    chain=chain.catch(()=>{}).then(async()=>{if(revision===mediaRevision&&Date.now()-receivedAt<=PLAYBACK_SAMPLE_MAX_AGE_MS)await sendHeartbeat(await enrich(message.sample,sender.tab),{receivedAt,revision});}).then(()=>respond({ok:true})).catch(()=>respond({ok:false}));return true;
   }
   if(message.type==='MD_COMMAND'&&sender.url?.split('?')[0]===chrome.runtime.getURL('popup.html')){
     // Public reads must stay responsive while a playback/account command waits.

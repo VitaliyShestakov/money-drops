@@ -53,22 +53,86 @@ async function layout(label) {
     const app = document.querySelector('#app'), main = document.querySelector('main');
     const header = app.querySelector('.app-header');
     const first = main?.querySelector('.channel-search-row') ?? main?.firstElementChild;
+    const status = main?.querySelector('.viewing-status');
+    const bounds = node => node.getBoundingClientRect();
     return { width: innerWidth, appWidth: app.getBoundingClientRect().width, horizontal: app.scrollWidth > app.clientWidth,
       mainHeight: main?.clientHeight, mainContentHeight: main?.scrollHeight,
       topInset: header && first ? first.getBoundingClientRect().top - header.getBoundingClientRect().bottom : null,
       expectedInset: parseFloat(getComputedStyle(app).getPropertyValue('--screen-top-inset')),
-      clipped: [...document.querySelectorAll('button,strong,h1,h2,input,select,.condition-value')].filter(e => e.getClientRects().length && e.scrollWidth > e.clientWidth + 2).map(e => ({text:e.textContent.slice(0,60), width:e.clientWidth, scroll:e.scrollWidth})),
+      clipped: [...document.querySelectorAll('button,strong,h1,h2,input,select,.condition-label,.condition-value,.status-reason')].filter(e => e.getClientRects().length && e.scrollWidth > e.clientWidth + 2).map(e => ({text:e.textContent.slice(0,60), width:e.clientWidth, scroll:e.scrollWidth})),
       wrappedConditions: [...document.querySelectorAll('.condition-value')].some(e => e.getBoundingClientRect().height > parseFloat(getComputedStyle(e).lineHeight) + 1),
-      statusesAligned: [...document.querySelectorAll('.condition-value')].every(value =>
-        Math.abs(value.getBoundingClientRect().left - value.parentElement.querySelector('.icon').getBoundingClientRect().left) < 1),
+      splitStatus: status && bounds(status.querySelector('.status-summary')).right <= bounds(status.querySelector('.conditions')).left
+        && bounds(status.querySelector('.status-symbol')).width === 32,
+      checksAligned: [...document.querySelectorAll('.condition')].every(row => {
+        const icon = bounds(row.querySelector('.icon')), label = bounds(row.querySelector('dt')), value = bounds(row.querySelector('dd'));
+        return icon.right <= label.left && label.right <= value.left && value.right <= bounds(row).right
+          && Math.abs((icon.top + icon.bottom) - (value.top + value.bottom)) <= 2;
+      }),
       loadedFonts: document.fonts.check('12px Onest') };
   })()`);
   report.layouts.push({ label, ...metrics });
   check(!metrics.horizontal && metrics.clipped.length === 0 && !metrics.wrappedConditions, `No horizontal overflow, clipped controls or wrapped status values: ${label}`);
-  if (label.startsWith('home/') || label === 'extension/380') check(metrics.statusesAligned, `Status values start at their card's left inset: ${label}`);
+  const statusLayout = label.startsWith('home/') || label.startsWith('status/') || label === 'extension/380';
+  if (statusLayout) check(metrics.splitStatus && metrics.checksAligned, `Status summary and checks align side by side: ${label}`);
   check(metrics.loadedFonts, `Local fonts loaded: ${label}`);
   if (metrics.topInset !== null) check(Math.abs(metrics.topInset - metrics.expectedInset) <= 1, `Shared top inset: ${label}`);
-  if (label.startsWith('home/') || label === 'extension/380') check(metrics.mainContentHeight <= metrics.mainHeight + 1, `Home fits without outer scrolling: ${label}`);
+  if (statusLayout) check(metrics.mainContentHeight <= metrics.mainHeight + 1, `Home fits without outer scrolling: ${label}`);
+}
+
+async function verifyViewingStates() {
+  const media = {
+    live: true, twitchAuthenticated: true, playing: true, visible: true, focused: true, audible: true, seeking: false,
+    creator: 'nix', contentKey: '/nix', platform: 'Twitch',
+  };
+  const playable = ['Идёт', 'Активна', 'Включён'];
+  const unknown = ['Нет данных', 'Нет данных', 'Нет данных'];
+  const states = [
+    ['active', 'ok', 'Начисления идут', playable, { running: true }],
+    ['confirming', 'waiting', 'Проверяем эфир', playable],
+    ['no-viewing', 'idle', 'Нет просмотра', ['Нет видео', ...unknown.slice(1)], { armed: false, media: null }],
+    ['closed', 'paused', 'На паузе', ['Нет видео', ...unknown.slice(1)], { media: null }],
+    ['other-device', 'paused', 'Другое устройство', playable, { otherInstallation: true }],
+    ['not-live', 'paused', 'На паузе', ['Не открыт', ...playable.slice(1)], { media: { ...media, live: false } }],
+    ['recording', 'paused', 'На паузе', ['Запись', ...playable.slice(1)], { media: { ...media, live: false, contentKey: '/videos/123' } }],
+    ['clip', 'paused', 'На паузе', ['Клип', ...playable.slice(1)], { media: { ...media, live: false, contentKey: '/nix/clip/Test' } }],
+    ['video-paused', 'paused', 'На паузе', ['На паузе', ...playable.slice(1)], { media: { ...media, playing: false } }],
+    ['inactive', 'paused', 'На паузе', ['Идёт', 'Неактивна', 'Включён'], { media: { ...media, focused: false } }],
+    ['muted', 'paused', 'На паузе', ['Идёт', 'Активна', 'Выключен'], { media: { ...media, audible: false } }],
+    ['seeking', 'paused', 'На паузе', ['Перемотка', ...playable.slice(1)], { media: { ...media, seeking: true } }],
+    ['server-error', 'error', 'Нет связи', unknown, { serverError: true }],
+    ['twitch-login', 'error', 'Вход в Twitch', playable, { media: { ...media, twitchAuthenticated: false } }],
+  ];
+  const snapshots = Object.fromEntries(states.map(([code, , , , changes]) => [code, {
+    auth: 'ready', currency: 'WATCH_COIN', armed: true, running: false, profile: { name: 'Viewer' },
+    plan: 'free', serverBaseRateMicro: 100_000_000, serverRateMicro: 100_000_000,
+    balanceMicro: 1_880_300_000, todayMicro: 12_840_000, sessionEarnedMicro: 1_300_000,
+    sessionId: 'viewing-fixture', elapsedMs: 47_108, settledAt: Date.now(), scenario: 'twitch', history: [], sessions: [], media,
+    ...changes,
+  }]));
+  const { identifier } = await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const snapshots = ${JSON.stringify(snapshots)};
+    const state = snapshots[new URL(location.href).searchParams.get('status')];
+    if (state) window.fetch = async url => Response.json(String(url).endsWith('/v1/me') ? state : {});
+  ` });
+  try {
+    for (const width of [380, 320]) {
+      await browser.viewport(width, 476);
+      for (const [code, kind, title, values] of states) {
+        await browser.navigate(new URL(`/popup.html?mode=dev&status=${code}`, preview).href);
+        await eventually('!!document.querySelector(".viewing-status")');
+        const actual = await js(`(() => {
+          const status = document.querySelector('.viewing-status');
+          return { kind: status.classList.contains('status-${kind}'), title: status.querySelector('h2').textContent,
+            signIn: !!status.querySelector('[data-action=twitch-login]'),
+            values: [...status.querySelectorAll('dd')].map(value => value.textContent) };
+        })()`);
+        assert.deepEqual(actual, { kind: true, title, signIn: code === 'twitch-login', values }, `${code}/${width}`);
+        await layout(`status/${code}/${width}`);
+        if (width === 380 && ['active', 'muted', 'twitch-login'].includes(code)) await screenshot(`status-${code}`);
+      }
+    }
+  } finally { await browser.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+  check(true, 'All remote viewing states render the correct summary, conditions and sign-in action');
 }
 async function protocol(url) {
   const socket = new WebSocket(url);
@@ -160,7 +224,7 @@ try {
   check(await js('!document.querySelector("[data-action=toggle-auto], .settings-toggle")'),'Settings has no autostart switch');
   await click('.bottom-nav [data-screen=home]');
   await setDemo({ scenario: 'muted' });
-  check(await js('document.querySelector(".status-paused .status-title").textContent === "Начисления на паузе" && document.querySelector(".status-reason").textContent.includes("звук") && document.querySelector(".condition-warning .condition-value").textContent === "Выключен"'),'Muted viewing shows an actionable pause hint and highlights the sound check');
+  check(await js('document.querySelector(".status-paused .status-title").textContent === "На паузе" && document.querySelector(".status-reason").textContent.includes("звук") && document.querySelector(".condition-warning .condition-value").textContent === "Выключен"'),'Muted viewing shows an actionable pause hint and highlights the sound check');
   await screenshot('04-coins-paused');
   await click('.bottom-nav [data-screen=history]');
   check(await js('document.querySelectorAll(".session-entry").length===1 && !document.querySelector(".session-entry.is-current") && Number(document.querySelector(".entry-amount").firstChild.textContent.replace(",", ".")) > 0'),'The ended viewing session retains its earned coins and duration');
@@ -181,6 +245,8 @@ try {
   await click('[data-action=reset-confirm]');await click('[data-modal=reset]');
   await eventually('!!document.querySelector("[data-action=login]")');
   await layout('reset-welcome/380');
+  await verifyViewingStates();
+  await browser.viewport(380, 580);
   check(browser.errors.length===0,'No JavaScript exceptions in coin viewing preview');
 
   const version = await (await fetch(`${debug}/json/version`)).json();

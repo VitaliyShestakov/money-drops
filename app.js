@@ -300,21 +300,21 @@ function balanceMarkup(value) {
 }
 
 const statusPresentation = {
-  active: { hint: 'Продолжайте смотреть прямой эфир', symbol: 'check' },
-  disconnected: { title: 'Начисления не запущены', hint: 'Откройте прямой эфир на Twitch', symbol: 'idle' },
-  confirming: { hint: 'Начисления начнутся автоматически', symbol: 'refresh' },
-  'other-device': { title: 'Сессия на другом устройстве', hint: 'Завершите её там, чтобы начать здесь', symbol: 'monitor' },
-  'not-live': { hint: 'Откройте прямой эфир, чтобы продолжить' },
-  'twitch-closed': { hint: 'Откройте Twitch и включите эфир' },
-  recording: { hint: 'Запись не засчитывается. Откройте эфир.' },
-  clip: { hint: 'Клип не засчитывается. Откройте эфир.' },
+  active: { symbol: 'check' },
+  disconnected: { title: 'Нет просмотра', hint: 'Откройте эфир на Twitch', symbol: 'idle' },
+  confirming: { title: 'Проверяем эфир', hint: 'Ждём сигнал плеера', symbol: 'refresh' },
+  'other-device': { title: 'Другое устройство', hint: 'Завершите сессию', symbol: 'monitor' },
+  'not-live': { hint: 'Откройте прямой эфир' },
+  'twitch-closed': { hint: 'Откройте эфир в Twitch' },
+  recording: { hint: 'Откройте прямой эфир' },
+  clip: { hint: 'Откройте прямой эфир' },
   'video-paused': { hint: 'Возобновите воспроизведение' },
   'tab-inactive': { hint: 'Вернитесь во вкладку с эфиром' },
   muted: { hint: 'Включите звук в плеере' },
   seeking: { hint: 'Вернитесь к прямому эфиру' },
-  'server-error': { hint: 'Повторяем подключение', symbol: 'server' },
-  'twitch-login': { hint: 'Вход нужен для начисления баллов', symbol: 'login' },
-  offline: { title: 'Нет соединения', hint: 'Проверьте подключение к интернету', symbol: 'offline' },
+  'server-error': { title: 'Нет связи', hint: 'Повторяем подключение', symbol: 'server' },
+  'twitch-login': { title: 'Вход в Twitch', symbol: 'login' },
+  offline: { title: 'Нет соединения', hint: 'Проверьте интернет', symbol: 'offline' },
 };
 
 function viewingConditions(media, nonLive, connectionLost, missingVideoWarning) {
@@ -346,14 +346,14 @@ function viewingConditions(media, nonLive, connectionLost, missingVideoWarning) 
 function viewingStatusCard(status, checks) {
   const presentation = statusPresentation[status.code];
   const { kind } = status;
-  const title = presentation.title ?? (kind === 'paused' ? 'Начисления на паузе' : status.title);
+  const title = presentation.title ?? (kind === 'paused' ? 'На паузе' : status.title);
   const signIn = status.code === 'twitch-login';
-  return `<section class="viewing-status status-${kind}${signIn ? ' status-auth-required' : ''}" role="status" aria-live="polite" aria-atomic="true">
+  return `<section class="viewing-status status-${kind}${signIn ? ' status-auth-required' : ''}" data-viewing-status="${escape(status.code)}" role="status" aria-live="polite" aria-atomic="true">
     <div class="status-summary">
       <span class="status-symbol" aria-hidden="true">${icon(presentation.symbol ?? 'pause')}</span>
       <div class="status-copy">
         <h2 class="status-title" id="session-status-title">${escape(title)}</h2>
-        <p class="status-reason">${escape(presentation.hint)}</p>
+        ${presentation.hint ? `<p class="status-reason">${escape(presentation.hint)}</p>` : ''}
       </div>
       ${signIn ? '<button type="button" class="twitch-login-button" data-action="twitch-login">Войти</button>' : ''}
     </div>

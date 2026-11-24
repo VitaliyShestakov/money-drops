@@ -185,6 +185,77 @@ test('Free starts automatically with verified playback and ignores an old opt-ou
   assert.deepEqual(requests,['/v1/me','/v1/sessions/heartbeat']);
 });
 
+test('stale and repeated player samples leave recent playback proof intact while new pauses are sent', async () => {
+  const f = fixture(), positions = [];
+  f.chrome.tabs.query = async () => [f.tab];
+  f.chrome.storage.local.get = async () => ({'money-drops-dev-auth': 'fixture'});
+  f.chrome.storage.session = {get: async () => ({}), set: async () => {}};
+  const sample = {...await f.enrich(), focused: true, seeking: false};
+  f.context.fixtureRequest = async (path, body) => {
+    if (path === '/v1/me') return {armed: true, sessionId: 'current'};
+    positions.push({position: body.sample.position, playing: body.sample.playing, audible: body.sample.audible});
+    return {accepted: true, eligible: body.sample.playing};
+  };
+  vm.runInContext('request=fixtureRequest;notifyPopup=()=>{};toolbarProof=()=>{};', f.context);
+  const send = (position, receivedAt, conditions = {}) => {
+    f.context.fixtureSample = {...sample, position, ...conditions};
+    f.context.fixtureReceivedAt = receivedAt;
+    return vm.runInContext('sendHeartbeat(fixtureSample,{receivedAt:fixtureReceivedAt})', f.context);
+  };
+
+  await send(20, 1000);
+  f.setTime(5250);
+  await send(24, 5250);
+  await send(23.9, 5200, {playing: false});
+  f.setTime(5520);
+  await send(24, 5520);
+  assert.deepEqual(positions, [
+    {position: 20, playing: true, audible: true},
+    {position: 24, playing: true, audible: true},
+  ]);
+
+  f.setTime(5600);
+  await send(24, 5600, {playing: false});
+  f.setTime(5750);
+  await send(24, 5750);
+  f.setTime(6900);
+  await send(24, 6900);
+  f.setTime(7000);
+  await send(24, 7000, {audible: false});
+  assert.deepEqual(positions.slice(2), [
+    {position: 24, playing: false, audible: true},
+    {position: 24, playing: true, audible: true},
+    {position: 24, playing: true, audible: true},
+    {position: 24, playing: true, audible: false},
+  ]);
+});
+
+test('automatic start refreshes the current player after a slow account read', async () => {
+  const f = fixture(), requests = [];
+  f.chrome.tabs.query = async () => [f.tab];
+  f.chrome.storage.local.get = async () => ({'money-drops-dev-auth': 'fixture'});
+  f.chrome.storage.session = {get: async () => ({}), set: async () => {}};
+  f.context.firstSample = {...await f.enrich(), focused: true, seeking: false, position: 1};
+  let armed = false, now = 1000;
+  f.context.samplePlayer = async () => ({...f.context.firstSample, position: now / 1000});
+  f.context.fixtureRequest = async (path, body) => {
+    requests.push({path, body});
+    if (path === '/v1/me') {
+      now += 5200;
+      f.setTime(now);
+      return {armed, sessionId: armed ? 'new-session' : 'finished-session'};
+    }
+    if (path === '/v1/sessions/start') armed = true;
+    return {accepted: true, eligible: false};
+  };
+  vm.runInContext('request=fixtureRequest;activeSample=samplePlayer;notifyPopup=()=>{};toolbarProof=()=>{};', f.context);
+
+  await vm.runInContext('sendHeartbeat(firstSample)', f.context);
+  assert.deepEqual(requests.map(({path}) => path), ['/v1/me', '/v1/sessions/start', '/v1/me', '/v1/sessions/heartbeat']);
+  assert.equal(requests.at(-1).body.id, 'new-session');
+  assert.equal(requests.at(-1).body.sample.position, 11.4);
+});
+
 test('revocation clears browser credentials and preserves the re-login notice across popup opens',async()=>{
   const f=fixture();
   const auth='money-drops-dev-auth',challenge='money-drops-login-challenge';
